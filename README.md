@@ -2,11 +2,7 @@
 
 Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers Flex Query XML-Exporten. Die Berechnung läuft komplett im Browser: keine Installation, kein Anwendungsserver, die hochgeladenen Kontodaten bleiben auf dem eigenen Rechner.
 
-> **Testfassung, nicht das Original.** Dieser Branch zeigt einen Vorschlag für [KonvexInvestment/ibkr-steuer](https://github.com/KonvexInvestment/ibkr-steuer): eine Aufstellung für das Finanzamt mit Überleitung vom Kontoauszug zur Anlage KAP.
-
-**[Testfassung starten](https://macgyver321.github.io/ibkr-steuer/)** und die [Beispieldatei mit erfundenen Daten](beispiel/muster_2025.xml) hochladen, danach links **Export** wählen.
-
-![Aufstellung mit erfundenen Daten: Werte für die Steuererklärung und Überleitung](assets/aufstellung/1-uebersicht.png)
+**[Jetzt starten](https://konvexinvestment.github.io/ibkr-steuer/)**
 
 ## Features
 
@@ -36,7 +32,7 @@ Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei
 1. In IBKR einloggen: Performance & Berichte → Flex-Abfragen
 2. Neue Flex Query anlegen: alle Sektionen aktivieren und in jeder Sektion alle Felder auswählen, Format XML, Zeitraum auf das gewünschte Steuerjahr. Fehlen bei den Trades die Felder Symbol, Conid, Transaction ID, Trade Price oder (bei Optionen) Underlying Symbol, Underlying Conid und Open/Close Indicator, bricht das Tool mit einer Fehlermeldung ab, weil sich Prämien sonst nicht berechnen und Andienungen nicht der Aktie zuordnen lassen. Fehlt die Sektion Statement of Funds, fehlen Dividenden, Zinsen und Quellensteuer im Ergebnis; das Tool meldet das als Prüffall. Im Abschnitt Trades unter Levels of Detail sowohl Executions als auch Closed Lots auswählen: Ohne Closed Lots entfallen Tageskurs-Korrektur, Kaufsteuer-Zuordnung (TTAX) und die Haltefrist-Prüfung für Anlage SO, und Prämien aus Andienungen können zusätzlich zur Stillhalterprämie im Veräußerungsergebnis stecken bleiben. Bei Open Positions Summary und Lot auswählen. Unter General Configuration **Include Currency Rates?** auf Yes stellen (das ist keine eigene Sektion): Die Tageskurs-Methode nutzt diese Tageskurse, bei USD-Basiskonten sind sie ab dem Steuerjahr 2026 für die Umrechnung in Euro nötig
 3. XML-Datei herunterladen
-4. Auf der [Webseite](https://macgyver321.github.io/ibkr-steuer/) hochladen, fertig
+4. Auf der [Webseite](https://konvexinvestment.github.io/ibkr-steuer/) hochladen, fertig
 
 Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für genauere Ergebnisse können zusätzlich Vorjahres-XMLs hochgeladen werden: sie liefern das Stillhalter-Matching über den Jahreswechsel und eine vollständigere Lot-Historie für die FX-Berechnung. Fehlen sie, ordnet der Rechner die Prämie eines Vorjahres-Shorts, der im Steuerjahr zurückgekauft wurde, verfallen ist oder angedient wurde, über die Closed Lots dem Verkaufsjahr zu und meldet das als Prüffall. Aktien und Fondsanteile aus Andienungen früherer Jahre brauchen weiterhin die Vorjahres-XMLs, sonst steckt die Optionsprämie noch im Ergebnis; einen Verdacht meldet der Rechner als Prüffall. Fehlt der Kurs des Kauftags, nimmt er für USD den EZB-Referenzkurs (enthalten für 2024 und 2025), sonst einen Ersatzkurs mit Prüffall.
 
