@@ -268,10 +268,16 @@ def test_transparency_catalog_shows_manual_assignments_only_for_unknowns():
     so_rows = get_classification_catalog(
         [unknown_isin], manual_classifications={unknown_isin: "anlage_so"})
     assert so_rows[0]["classification_label"] == "Anlage SO"
-    # Nur no_invstg und anlage_so sind als manuelle Zuordnung zulaessig.
+    # Eine bestaetigte Fondsart gilt als zugeordnet, mit ihrem Steuerpfad.
     fund_rows = get_classification_catalog(
         [unknown_isin], manual_classifications={unknown_isin: "aktienfonds"})
-    assert fund_rows[0]["evidence_status"] == "user_confirmation_required"
+    assert fund_rows[0]["evidence_status"] == "user_assigned"
+    assert fund_rows[0]["tax_route"] == "Anlage KAP-INV"
+    # Arten, die niemand von Hand waehlen kann, werden nicht uebernommen.
+    other_rows = get_classification_catalog(
+        [unknown_isin],
+        manual_classifications={unknown_isin: "personengesellschaft"})
+    assert other_rows[0]["evidence_status"] == "user_confirmation_required"
 
     # Anlage SO auf ein katalogisiertes ETN zeigt den gerechneten Pfad und
     # nennt die abweichende Katalogzuordnung (Engine: SO-Override vor Katalog).

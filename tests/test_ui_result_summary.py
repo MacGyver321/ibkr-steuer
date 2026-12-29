@@ -208,7 +208,8 @@ def test_excel_contains_partnership_details_and_summary():
         )
         content = build_excel(
             [row], {'Topf2': [row]}, {
-                'final': final, 'base_currency': 'EUR',
+                'final': final, 'old_form_lines': [],
+                'base_currency': 'EUR',
                 'created_at': '09.08.2026 10:00', 'has_etf_data': False,
                 'invstg_aktiv': True, 'kap_inv_form': {},
                 'no_invstg_summary': {},

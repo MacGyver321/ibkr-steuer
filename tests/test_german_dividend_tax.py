@@ -83,6 +83,22 @@ class GermanDividendTaxTest(unittest.TestCase):
         self.assertEqual(round(report["zeile_38_solidaritaetszuschlag_eur"], 2), 13.75)
         self.assertEqual(round(report["zeile_41_withholding_tax_eur"], 2), 75.00)
 
+    def test_refunded_german_tax_is_no_credit(self):
+        """Storniert IBKR eine Dividende des Vorjahres, kommt die Steuer zurück."""
+        booking = {
+            "assetCategory": "STK", "currency": "EUR", "date": "2025-01-10",
+            "fxRateToBase": "1", "isin": "DE0007164600",
+            "reportDate": "2025-01-10", "symbol": "SAP"}
+        with tempfile.TemporaryDirectory() as tmp:
+            write_statement_of_funds(tmp, [
+                {**booking, "activityCode": "DIV", "amount": "-1000",
+                 "activityDescription": "SAP Cash Dividend"},
+                {**booking, "activityCode": "FRTAX", "amount": "263.75",
+                 "activityDescription": "SAP Cash Dividend - DE Tax"}])
+            report = calculate_tax(tmp, tax_year=2025)
+        self.assertAlmostEqual(report["zeile_37_kapitalertragsteuer_eur"], -250.00, 2)
+        self.assertAlmostEqual(report["zeile_38_solidaritaetszuschlag_eur"], -13.75, 2)
+
     def test_german_dividend_tax_with_frtax_de_tax_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_statement_of_funds(

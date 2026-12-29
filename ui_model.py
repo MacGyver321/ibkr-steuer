@@ -20,20 +20,26 @@ Immutability contract: no function in this module mutates its inputs.
 ``tests/test_ui_model.py`` guards this with deep-copy comparisons.
 """
 
+import configparser
 import copy
 import hashlib
+import os
+import re
 import threading
 from collections import Counter
 
 import calculate_tax_report
 import tax_preview
+from etf_classification import (
+    PRODUCT_CLASSIFICATION_EVIDENCE, get_classification,
+)
 
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 40  # Quellensteuer auf Zinsen nicht in Zeile 41.
+SCHEMA_VERSION = 52  # Erstattete deutsche Steuer mindert Zeile 37 und 38.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
+VIEW_SCHEMA_VERSION = 31  # Zeile 7, 37, 38 und 41 bei der Zusammensetzung.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -242,24 +248,169 @@ def snapshot_is_current(snapshot, requested_key):
 # All six tax-relevant options. 'compute' toggles are part of the input_key
 # (they change calculate_tax()); 'view' toggles only change the view key.
 TOGGLE_INVENTORY = (
-    {'key': 'zufluss', 'label': 'Zuflussprinzip', 'scope': 'view',
+    {'key': 'zufluss', 'setting': 'zuflussprinzip',
+     'label': 'Zuflussprinzip', 'scope': 'view',
      'default': True,
      'visible_when': 'cross_year_details or prior_zufluss_details'},
-    {'key': 'invstg', 'label': 'InvStG/KAP-INV', 'scope': 'view',
+    {'key': 'invstg', 'setting': 'invstg_klassifizierung',
+     'label': 'InvStG/KAP-INV', 'scope': 'view',
      'default': True, 'visible_when': 'etf_data'},
-    {'key': 'tageskurs', 'label': 'Tageskurs-Methode', 'scope': 'view',
+    {'key': 'tageskurs', 'setting': 'tageskurs_methode',
+     'label': 'Tageskurs-Methode', 'scope': 'view',
      'default': True, 'visible_when': 'abs(fx_correction_total) > 0.01'},
-    {'key': 'fx_margin', 'label': 'FX-Saldo-Korrektur', 'scope': 'compute',
+    {'key': 'fx_margin', 'setting': 'fx_saldo_korrektur',
+     'label': 'FX-Saldo-Korrektur', 'scope': 'compute',
      'default': True, 'visible_when': 'fx_results'},
-    {'key': 'dba_beta', 'label': 'DBA-QSt-Beta', 'scope': 'compute',
+    {'key': 'dba_beta', 'setting': 'dba_quellensteuer_beta',
+     'label': 'DBA-QSt-Beta', 'scope': 'compute',
      'default': False, 'visible_when': 'always (Expander)'},
-    {'key': 'variante_b', 'label': 'DE-KESt Variante B', 'scope': 'view',
+    {'key': 'variante_b', 'setting': 'de_kest_variante_b',
+     'label': 'DE-KESt Variante B', 'scope': 'view',
      'default': False, 'visible_when': 'abs(zeile_7_pre_override) > 0.01'},
 )
 
 
 def default_toggles():
     return {t['key']: t['default'] for t in TOGGLE_INVENTORY}
+
+
+# Eigene Voreinstellungen des Nutzers, nicht im Repository; Vorlage ist
+# einstellungen.beispiel.ini.
+SETTINGS_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'einstellungen.ini')
+SETTINGS_SECTION = 'Schalter'
+PRODUCTS_SECTION = 'Wertpapiere'
+# Name in der Datei: (Eingabe der App, Teilfreistellungssatz)
+PRODUCT_KINDS = {
+    'Aktienfonds': ('etf_overrides', 0.30),
+    'Mischfonds': ('etf_overrides', 0.15),
+    'Immobilienfonds': ('etf_overrides', 0.60),
+    'Auslands-Immobilienfonds': ('etf_overrides', 0.80),
+    'Sonstiger Fonds': ('etf_overrides', 0.0),
+    'kein Investmentfonds': ('no_invstg_overrides', None),
+    'Anlage SO': ('anlage_so_overrides', None),
+}
+_SETTING_VALUES = {'ja': True, 'an': True, 'nein': False, 'aus': False}
+
+
+class SettingsError(Exception):
+    """einstellungen.ini ist fehlerhaft; die Meldung nennt die Stelle."""
+
+
+def _read_settings(path, section):
+    """Paare (Name, Wert) aus ``section``, ohne Datei oder Abschnitt leer."""
+    # default_section: [DEFAULT] soll wie jeder falsche Abschnitt auffallen.
+    parser = configparser.ConfigParser(interpolation=None, default_section='')
+    try:
+        # utf-8-sig: Der Windows-Editor stellt teils eine BOM voran.
+        with open(path, encoding='utf-8-sig') as handle:
+            parser.read_file(handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SettingsError(
+            'Die Datei kann nicht gelesen werden. Leserechte und die '
+            'Kodierung UTF-8 prüfen.') from exc
+    except (configparser.DuplicateOptionError,
+            configparser.DuplicateSectionError) as exc:
+        raise SettingsError(
+            f'Zeile {exc.lineno}: Ein Eintrag oder Abschnitt steht doppelt '
+            'in der Datei.') from exc
+    except configparser.Error as exc:
+        raise SettingsError(
+            f'Die erste Angabe muss [{SETTINGS_SECTION}] oder '
+            f'[{PRODUCTS_SECTION}] sein, darunter je Zeile ein Eintrag in '
+            'der Form „name = wert“.') from exc
+    for name in parser.sections():
+        if name not in (SETTINGS_SECTION, PRODUCTS_SECTION):
+            raise SettingsError(
+                f'Unbekannter Abschnitt [{name}], erlaubt sind '
+                f'[{SETTINGS_SECTION}] und [{PRODUCTS_SECTION}].')
+    return parser.items(section) if parser.has_section(section) else []
+
+
+def load_toggle_settings(path):
+    """Schalterstellungen aus ``path``, ohne Datei ein leeres dict.
+
+    Unbekannte Namen und Werte brechen ab: Ein Tippfehler darf nicht
+    unbemerkt mit dem Standard weiterrechnen.
+    """
+    keys = {t['setting']: t['key'] for t in TOGGLE_INVENTORY}
+    settings = {}
+    for name, value in _read_settings(path, SETTINGS_SECTION):
+        if name not in keys:
+            raise SettingsError(
+                f'Unbekannter Schalter „{name}“. Erlaubt: '
+                f'{", ".join(keys)}.')
+        if value.lower() not in _SETTING_VALUES:
+            raise SettingsError(
+                f'„{name} = {value}“ ist nicht verständlich. '
+                f'Erlaubt: {", ".join(_SETTING_VALUES)}.')
+        settings[keys[name]] = _SETTING_VALUES[value.lower()]
+    return settings
+
+
+def _is_isin(text):
+    """Aufbau und Prüfziffer (ISO 6166), damit ein Tippfehler auffällt."""
+    if not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}[0-9]', text):
+        return False
+    digits = ''.join(str(int(char, 36)) for char in text)
+    doubled = [int(d) * (1 + i % 2) for i, d in enumerate(reversed(digits))]
+    return sum(value // 10 + value % 10 for value in doubled) % 10 == 0
+
+
+def load_product_settings(path):
+    """{ISIN: Name aus PRODUCT_KINDS} aus ``path``."""
+    names = {name.lower(): name for name in PRODUCT_KINDS}
+    products = {}
+    for isin, value in _read_settings(path, PRODUCTS_SECTION):
+        isin = isin.upper()
+        if not _is_isin(isin):
+            raise SettingsError(
+                f'„{isin}“ ist keine gültige ISIN (12 Zeichen mit Prüfziffer).')
+        if value.lower() not in names:
+            raise SettingsError(
+                f'„{isin} = {value}“ ist nicht verständlich. '
+                f'Erlaubt: {", ".join(PRODUCT_KINDS)}.')
+        products[isin] = names[value.lower()]
+    return products
+
+
+def product_overrides(products, report):
+    """Zuordnungen für diesen Report, mit den Grenzen der Oberfläche.
+
+    Nur was der Export als Fonds oder ETP führt (``all_traded_etf_isins``) und
+    der Katalog nicht belegt zuordnet. Eine Aktie darf hier nicht umziehen.
+    """
+    applied = {'etf_overrides': {}, 'no_invstg_overrides': [],
+               'anlage_so_overrides': []}
+    offered = set(report.get('all_traded_etf_isins') or [])
+    for isin, name in products.items():
+        target, rate = PRODUCT_KINDS[name]
+        known = get_classification(isin)
+        is_open = known is None or (
+            target == 'anlage_so_overrides' and known == 'no_invstg')
+        if isin not in offered or not is_open or (
+                target == 'anlage_so_overrides'
+                and isin in PRODUCT_CLASSIFICATION_EVIDENCE):
+            continue
+        if rate is None:
+            applied[target].append(isin)
+        else:
+            applied[target][isin] = rate
+    return applied
+
+
+def product_setting_lines(domain):
+    """Zeilen für [Wertpapiere], je ISIN nur die wirksame Zuordnung."""
+    names = {}
+    # Rangfolge der Engine: Der spätere Eintrag gewinnt.
+    for wanted in ('etf_overrides', 'no_invstg_overrides', 'anlage_so_overrides'):
+        for name, (target, rate) in PRODUCT_KINDS.items():
+            if target == wanted:
+                names.update({isin: name for isin in domain[target]
+                              if rate is None or domain[target][isin] == rate})
+    return [f'{isin} = {name}' for isin, name in sorted(names.items())]
 
 
 def build_view_key(input_key, toggles, etf_overrides, confirmed_isins):
@@ -443,6 +594,10 @@ def build_partnership_summary(report, include_tageskurs=False):
     return summary
 
 
+# Formulare mit eigenen Zeilen für Termingeschäfte (21 und 24).
+YEARS_WITH_LINE_24 = range(2021, 2025)
+
+
 def build_final_values(report, toggles):
     """Die angezeigten Endwerte: sechs Bausteine, alle Zeilen daraus abgeleitet.
 
@@ -475,12 +630,15 @@ def build_final_values(report, toggles):
 
     # Tageskurs-Korrektur (§20 Abs. 4 S. 1 EStG).
     kapinv_corr_raw = kapinv_corr = 0
+    funds_gain, funds_loss = kap_inv['etf_gain_raw_eur'], kap_inv['etf_loss_raw_eur']
     if tageskurs_on:
         gain_adj, loss_adj = report['fx_corr_gain_adj'], report['fx_corr_loss_adj']
         stocks_gain += sum(gain_adj.get(pool, 0) for pool in stock_pools)
         stocks_loss += sum(loss_adj.get(pool, 0) for pool in stock_pools)
         options_gain += gain_adj.get('Topf2', 0)
         options_loss += loss_adj.get('Topf2', 0)
+        funds_gain += gain_adj.get('KAP-INV', 0)
+        funds_loss += loss_adj.get('KAP-INV', 0)
         kapinv_corr_raw = report['fx_correction_by_topf'].get('KAP-INV', 0)
         kapinv_corr = report['fx_correction_kap_inv_taxable']
 
@@ -499,9 +657,33 @@ def build_final_values(report, toggles):
 
     topf_1 = stocks_gain + stocks_loss
     topf_2 = dividends + interest + options_gain + options_loss
+
+    split = report['derivative_split']
+    parts = {
+        key: split[key] + (split[f'{key}_adj'] if tageskurs_on else 0)
+        for key in ('stillhalter_gain', 'stillhalter_loss',
+                    'termin_gain', 'termin_loss')}
+    parts['stillhalter_gain'] += zufluss_shift
+    # Bis 2024 standen Verluste aus Termingeschäften allein in Zeile 24 und
+    # waren in den Zeilen 19 und 22 nicht enthalten.
+    form_until_2024 = {
+        'zeile_19': topf_1 + topf_2 - parts['termin_loss'],
+        'zeile_21': (parts['stillhalter_gain'] + parts['stillhalter_loss']
+                     + parts['termin_gain']),
+        'zeile_22': parts['termin_loss'] - options_loss,
+        'zeile_24': 0 - parts['termin_loss'],
+    } if report['tax_year'] in YEARS_WITH_LINE_24 else None
     return {
+        **parts,
+        'derivatives_open': split['offen'],
+        'fx_gain': report['fx_total_gain'],
+        'fx_loss': report['fx_total_loss'],
+        'form_until_2024': form_until_2024,
         'stocks_gain': stocks_gain,
         'stocks_loss': stocks_loss,
+        # Vor Teilfreistellung; ohne InvStG schon in stocks_gain/_loss.
+        'funds_gain': funds_gain if invstg_on else 0,
+        'funds_loss': funds_loss if invstg_on else 0,
         'dividends': dividends,
         'interest': interest,
         'options_gain': options_gain,
@@ -1074,6 +1256,47 @@ def notice_affects(notice, page_id):
     return page_id in (notice.get('target'), *notice.get('also_targets', ()))
 
 
+FORM_LINES_UNTIL_2024 = (
+    ('19', 'Ausländische Kapitalerträge'),
+    ('21', 'Stillhalterprämien, Gewinne aus Termingeschäften'),
+    ('22', 'Verluste ohne Aktien'),
+    ('24', 'Verluste aus Termingeschäften'),
+)
+
+
+def form_until_2024_lines(final):
+    """(Zeile, Beschriftung, Betrag) nach dem Formular 2021 bis 2024."""
+    values = final['form_until_2024']
+    return [(line, label, values[f'zeile_{line}'])
+            for line, label in FORM_LINES_UNTIL_2024] if values else []
+
+
+def _form_until_2024_notices(report):
+    """Hinweis auf die abweichenden Formularzeilen der Jahre 2021 bis 2024."""
+    year, split = report['tax_year'], report['derivative_split']
+    if year not in YEARS_WITH_LINE_24 or not any(split.values()):
+        return []
+    notices = [_notice(
+        'form_until_2024', 'transparenz', 'normal',
+        f'Formular {year}: Termingeschäfte in den Zeilen 21 und 24',
+        'Übersicht, Excel und Textreport rechnen Verluste aus '
+        'Termingeschäften in die Zeilen 19 und 22 ein. Im Formular '
+        f'{year} stehen sie nur in Zeile 24. Zeile 21 nennt Einkünfte aus '
+        'Stillhalterprämien und Gewinne aus Termingeschäften. Die Werte für '
+        'dieses Formular stehen in der Aufstellung für das Finanzamt, in '
+        'Excel und im Textreport.',
+        'export')]
+    if split['offen'] > 0.005:
+        notices.append(_notice(
+            'derivatives_open', 'prueffall', 'kritisch',
+            'Optionen ohne belegte Seite',
+            f"Für Optionen mit {fmt_de(split['offen'])} EUR Gewinnen und "
+            'Verlusten nennt der Export nicht, ob sie gekauft oder verkauft '
+            'waren. Sie fehlen in den Zeilen 21 und 24, Verluste stehen in '
+            'Zeile 22. Bitte mit dem Kontoauszug zuordnen.', 'export'))
+    return notices
+
+
 def collect_notices(report, context=None):
     """The complete notice inventory derived from a compute snapshot.
 
@@ -1101,6 +1324,7 @@ def collect_notices(report, context=None):
             'kap', len(report['fx_unresolved']), report['fx_unresolved'],
         ))
     notices.extend(_fx_ledger_notices(audit.get('fx_ledger') or []))
+    notices.extend(_form_until_2024_notices(report))
     if audit.get('funds_gaps'):
         notices.append(_funds_section_notice(audit['funds_gaps']))
 

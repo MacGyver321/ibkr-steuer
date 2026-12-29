@@ -349,6 +349,20 @@ def test_final_values_zufluss_subtracts_cross_year_premium():
     assert abs(final['options_gain'] - (500.0 - 40.0)) < 1e-9
 
 
+def test_fund_results_follow_daily_rates_and_the_fund_toggle():
+    report = make_report(
+        kap_inv={'etf_gain_raw_eur': 50.0, 'etf_loss_raw_eur': -20.0},
+        fx_corr_gain_adj={'KAP-INV': 3.0}, fx_corr_loss_adj={'KAP-INV': -1.0})
+    for changes, funds, stocks in (
+            ({}, (50.0, -20.0), (1000.0, -200.0)),
+            ({'tageskurs': True}, (53.0, -21.0), (1000.0, -200.0)),
+            ({'tageskurs': True, 'invstg': False}, (0, 0), (1053.0, -221.0))):
+        toggles = {**all_toggles_off(), 'invstg': True, **changes}
+        final = ui_model.build_final_values(report, toggles)
+        assert (final['funds_gain'], final['funds_loss']) == funds
+        assert (final['stocks_gain'], final['stocks_loss']) == stocks
+
+
 def _prior_close_report(**audit):
     """Core-Rohwerte: Die Prämie des glattgestellten Vorjahres-Shorts (25 EUR)
     ist schon von options_gain, Topf 2 und Zeile 19 abgezogen."""

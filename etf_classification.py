@@ -978,7 +978,10 @@ def _unknown_catalog_row(isin):
         'decision_reason': (
             'Die ISIN ist nicht im Klassifikationskatalog enthalten. Es erfolgt '
             'keine automatische Fonds- oder Steuerpfadzuordnung; Rohwerte bleiben '
-            'bis zur ausdrücklichen Nutzerbestätigung unberücksichtigt.'
+            'bis zur ausdrücklichen Nutzerbestätigung unberücksichtigt. '
+            'Zuordnen: Fonds im Bereich Anlage KAP-INV, andere Produkte im '
+            'Bereich Prüffälle. Ohne Ergebnis im Steuerjahr gibt es dort '
+            'keine Fondsabfrage, und die Zuordnung ändert keinen Betrag.'
         ),
         'legal_basis': 'Noch nicht produktspezifisch geprüft',
         'evidence_status': 'user_confirmation_required',
@@ -991,7 +994,9 @@ def _unknown_catalog_row(isin):
 
 # Manuelle Zuordnungen, die die GUI fuer nicht katalogisierte Produkte
 # erlaubt (Bereich Prueffaelle). Beide fuehren aus dem InvStG heraus.
-MANUAL_CLASSIFICATIONS = ('no_invstg', 'anlage_so')
+MANUAL_CLASSIFICATIONS = (
+    'no_invstg', 'anlage_so', 'aktienfonds', 'mischfonds', 'immobilienfonds',
+    'auslands_immobilienfonds', 'sonstiger_fonds')
 
 
 def _manual_catalog_row(isin, classification, catalogue_entry=None):
@@ -1000,7 +1005,7 @@ def _manual_catalog_row(isin, classification, catalogue_entry=None):
         ticker, name = isin, ''
         reason = (
             'Die ISIN ist nicht im Klassifikationskatalog enthalten. Sie wurde '
-            f"im Bereich Prüffälle manuell als {presentation['label']} "
+            f"manuell als {presentation['label']} "
             'zugeordnet und wird so berechnet. Die Einordnung beruht auf '
             'dieser Angabe und ist nicht produktindividuell geprüft.'
         )
@@ -1019,8 +1024,8 @@ def _manual_catalog_row(isin, classification, catalogue_entry=None):
         'name': name,
         'classification': classification,
         'classification_label': presentation['label'],
-        'tfs_rate': None,
-        'tfs_label': _tfs_label(None),
+        'tfs_rate': TEILFREISTELLUNG.get(classification),
+        'tfs_label': _tfs_label(TEILFREISTELLUNG.get(classification)),
         'tax_route': presentation['tax_route'],
         'legal_form': 'Nicht festgestellt (Angabe des Nutzers)',
         'decision_reason': reason,
@@ -1040,8 +1045,8 @@ def get_classification_catalog(isins=None, manual_classifications=None):
     classification so callers never present a generic catalogue entry as an
     individually researched product decision. Requested unknown ISINs are
     returned as visibly unclassified rows, unless ``manual_classifications``
-    ({isin: 'no_invstg' | 'anlage_so'}) carries the user's manual assignment.
-    It mirrors the engine: 'no_invstg' applies to unknown ISINs only,
+    ({isin: classification}) carries the user's manual assignment.
+    It mirrors the engine: all but 'anlage_so' apply to unknown ISINs only,
     'anlage_so' also to catalogued 'no_invstg' products (the GUI offers both).
     """
     manual_classifications = {

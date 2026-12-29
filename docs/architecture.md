@@ -16,6 +16,10 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 `ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`: six components, every form line derived from them), manual fund confirmations, and the notice system. `confirm_funds` applies a confirmation to each account's report before the merge, as if the catalog had known the fund, because creditable fund withholding tax is capped per account; everything after it reads one consistent report. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
 
+## Report for the tax office (`tax_office_report.py`, `statement_bridge.py`, `currency_report.py`)
+
+`statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row without a category) and line 19 less line 24. It only reads values that `calculate_tax` and `build_final_values` already produced. Whatever no item explains is shown as „Übrige Unterschiede“ and reported on the export page; a new tax adjustment therefore needs its own item. `tax_office_report.py` renders the bridge, the bookings (`cash_bookings`) and the trades by type, currency and instrument like the statement; `currency_report.py` is a separate page with the rows behind the currency result (`currency_bookings`, only if IBKR's own rows are used). Regression: `tests/test_statement_bridge.py`, `tests/test_tax_office_report.py`.
+
 ## Year-to-date preview (`tax_preview.py`)
 
 `tax_preview.py` is the pure year-to-date preview (no Streamlit). A statement that ends before 31 December is a partial year (`ibkr_dates.statement_gaps`, which starts at `dateOpened`/`dateFunded` and stops at `dateClosed` from AccountInformation).
@@ -180,13 +184,15 @@ TTAX transaction taxes are the one review-class code with an automated path (`_c
 
 For "Daily Trade Charge" rows the amount is distributed pro rata by trade value across the purchase fills of the day (never across sales); other TTAX texts still need a homogeneous group or a single fill confirmed by the quantity; sale-side tax reduces the closing trade, purchase-side tax is carried through CLOSED_LOTs (lot `transactionID` points at the opening fill; several closing fills in the same second share a lot by quantity).
 
+A purchase tax booked in an earlier year (`prior_transaction_taxes.csv`) reduces the result of the tax year by the share of the lots sold in it; the purchase year must be among the loaded exports. Covered by `tests/test_prior_year_transaction_tax.py`.
+
 An event is applied completely or not at all; anything unconfirmed stays a review item with a reason code, and the reasons are shown to the user (notice, Rechenwege table, TXT). Both the per-trade form (Italian derivative tax) and the daily aggregate were checked against real exports.
 
 An export without any CLOSED_LOT row (Flex Query "Trades" without the "Closed Lots" level of detail) gets its own review reason `closed_lot_sektion_fehlt` and the notice `closed_lots_missing`, built from `audit['closed_lot_coverage']` (`lot_rows`, `closing_trades`, per-account `closing_trades_without_lots`, all summed in the merge).
 
 ## Extraction (`extract_ibkr_data.py`)
 
-`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, exchange rates and the currency ledger.
+`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, transaction taxes, exchange rates and the currency ledger.
 
 Exports of one account must not overlap, otherwise extraction raises `FlexExportError`. Therefore extraction deduplicates nothing: identical rows are separate fills, lots or bookings, and one `transactionID` can cover several bookings. A period that reaches back into the previous year counts from 1 January of its end year. `pnl_summary` rows of one year are summed per category, conid, ISIN, symbol and level, because a symbol can name several securities after a split. A section without rows writes no file. Regression: `tests/test_quarterly_history_extraction.py`.
 

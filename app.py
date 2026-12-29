@@ -20,6 +20,7 @@ import contextlib
 import copy
 import html
 import io
+import json
 import os
 import tempfile
 import time
@@ -27,11 +28,15 @@ from collections import defaultdict
 from datetime import datetime as _dt
 
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit import config as _st_config
 
 import extract_ibkr_data
 import calculate_tax_report
 import tax_preview
+import tax_office_report
+import currency_report
+import statement_bridge
 import ui_model
 from etf_classification import (
     PRODUCT_CLASSIFICATION_EVIDENCE,
@@ -1110,7 +1115,8 @@ def build_tax_result_summary_html(
         kap_inv_status_tone: str = "ok",
         review_items=None,
         so_rows=None,
-        is_preview=False) -> str:
+        is_preview=False,
+        has_older_form=False) -> str:
     """Formularzentrierte Eintragungsuebersicht — keine Zeile faellt weg."""
     kap_inv_lines = list(kap_inv_lines or [])
     review_items = list(review_items or [])
@@ -1202,6 +1208,10 @@ def build_tax_result_summary_html(
 
     subtitle = ('Vorläufige Teilwerte: Zeile 19 und 22 erst nach Klärung der fehlenden FX-Sektion übernehmen.'
                 if fx_incomplete else 'Die Formularwerte zum Übertragen; Rechenwege und Nachweise stehen in den Bereichen links.')
+    if has_older_form and not fx_incomplete:
+        subtitle = ('Zeilen nach dem Formular ab 2025. Zum Eintragen für '
+                    f'{steuerjahr} die Aufstellung für das Finanzamt unter '
+                    'Export nehmen.')
     if is_preview:
         subtitle = 'Nur gebuchte Werte. Für die Abgabe bitte das vollständige Steuerjahr laden.'
     return f"""
@@ -1486,9 +1496,9 @@ def _legal_links_html(extra_class=""):
     klasse = f"legal-links {extra_class}".strip()
     return (
         f'<div class="{klasse}">'
-        f'<a href="{IMPRESSUM_URL}" target="_blank" rel="noopener">Impressum</a>'
+        f'<a href="{IMPRESSUM_URL}" target="_blank" rel="noopener">Impressum des Originals</a>'
         ' · '
-        f'<a href="{DATENSCHUTZ_URL}" target="_blank" rel="noopener">Datenschutz</a>'
+        f'<a href="{DATENSCHUTZ_URL}" target="_blank" rel="noopener">Datenschutz des Originals</a>'
         '</div>'
     )
 XML_VIDEO_VORSCHAU = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -1599,10 +1609,10 @@ def _render_uploaders(scope):
 
 # ── Domain-State (fachliche Eingaben, per dataset_id genamespaced) ───────────
 
-def _domain(dataset_id):
+def _domain(dataset_id, toggle_settings):
     domains = st.session_state.setdefault('domain', {})
     return domains.setdefault(dataset_id, {
-        'toggles': ui_model.default_toggles(),
+        'toggles': {**ui_model.default_toggles(), **toggle_settings},
         'etf_overrides': {},
         'anlage_so_overrides': [],
         'no_invstg_overrides': [],
@@ -1702,6 +1712,15 @@ if not _dataset_files:
                 'mit Vergleich für offene Optionen.</div>',
                 unsafe_allow_html=True,
             )
+            st.info(
+                "Testfassung von MacGyver321, nicht das Original. Neu sind die "
+                "Aufstellung für das Finanzamt und die Seite der Währungsbewegungen "
+                "unter Export. Zum Ausprobieren gibt es eine [Beispieldatei mit "
+                "erfundenen Daten](https://github.com/MacGyver321/ibkr-steuer/blob/"
+                "testfassung/beispiel/muster_2025.xml). Das Original: "
+                "[konvexinvestment.github.io/ibkr-steuer]"
+                "(https://konvexinvestment.github.io/ibkr-steuer/)."
+            )
             _render_uploaders('start')
         st.markdown(
             '<div class="start-foot">'
@@ -1716,7 +1735,17 @@ if not _dataset_files:
     _stop()
 
 _dataset_id = _dataset.get('dataset_id', '')
-_dom = _domain(_dataset_id)
+try:
+    _toggle_settings = ui_model.load_toggle_settings(ui_model.SETTINGS_FILE)
+    _product_settings = ui_model.load_product_settings(ui_model.SETTINGS_FILE)
+except ui_model.SettingsError as exc:
+    st.markdown(notice_html({
+        'class': 'fehler', 'severity': 'kritisch',
+        'title': 'einstellungen.ini ist fehlerhaft', 'body': str(exc),
+        'target': None,
+    }), unsafe_allow_html=True)
+    _stop()
+_dom = _domain(_dataset_id, _toggle_settings)
 
 # ── Sidebar-Skelett ──────────────────────────────────────────────────────────
 # Reihenfolge: Marke, Datengrundlage, Navigation, Berechnungsoptionen.
@@ -1938,6 +1967,17 @@ if not _cache_hit:
 
 _payload = _snapshot['payload']
 d = _payload['merged']
+# Erst der Report sagt, welche ISINs Fonds oder ETPs sind. Die Zuordnungen aus
+# der Datei gelten deshalb einmalig nach der ersten Berechnung.
+if 'products_ignored' not in _dom:
+    _applied = ui_model.product_overrides(_product_settings, d)
+    _matched = set().union(*_applied.values())
+    _dom['products_ignored'] = sorted(
+        isin for isin in _product_settings if isin not in _matched
+        and any(isin.encode() in f['data'] for f in _dataset['files']))
+    _dom.update(_applied)
+    if _applied['no_invstg_overrides'] or _applied['anlage_so_overrides']:
+        st.rerun()
 reports = _payload['reports']
 if _dom['etf_overrides']:
     reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
@@ -2199,10 +2239,16 @@ with _nav_slot:
             )
 
 with _toggle_slot:
+    if _dom['products_ignored']:
+        st.warning(
+            "Ohne Wirkung in einstellungen.ini: "
+            f"{', '.join(_dom['products_ignored'])}. Der Katalog ordnet das "
+            "Produkt schon belegt zu, oder der Export führt es nicht als ETF.")
     _avail = vm['toggle_availability']
     st.caption(
         "Diese Schalter ändern die Berechnung. Die konkrete Wirkung steht "
         "jeweils direkt darunter."
+        + (" Voreinstellungen aus einstellungen.ini." if _toggle_settings else "")
     )
     if _avail.get('zufluss'):
         _bind_toggle(
@@ -2861,6 +2907,7 @@ def render_overview():
             review_items=review_items,
             so_rows=summary_so_rows,
             is_preview=bool(preview),
+            has_older_form=bool(final['form_until_2024']),
         ),
         unsafe_allow_html=True,
     )
@@ -3325,6 +3372,8 @@ def _render_kap_variante_b():
             f"{fmt_de(z37_raw + z38_raw)} EUR DE-KESt/Soli auf DE-ISINs. Die "
             "deutsche Verwahrstelle hat 26,375 % an der Quelle einbehalten "
             "(§43 EStG), auch wenn IBKR keine Steuerbescheinigung ausstellt. "
+            "Angerechnet wird die Steuer nur mit einer solchen Bescheinigung "
+            "(§36 Abs. 2 Nr. 2 EStG). "
             "Variante A (Default, präzise): Eintragung in Z. 7/37/38. "
             "Variante B (technische Ersatzdarstellung): Bruttodividende nach "
             "Z. 19, KESt+Soli nach Z. 41, falls das Steuerprogramm Z. 7/37/38 "
@@ -3389,6 +3438,17 @@ _ETF_CLS_OPTIONS = {
     "Immobilienfonds (60% TFS)": 0.60,
     "Auslands-Immobilienfonds (80% TFS)": 0.80,
 }
+
+
+def _render_product_settings_hint():
+    """Zuordnungen der Sitzung als Zeilen für einstellungen.ini."""
+    lines = ui_model.product_setting_lines(_dom)
+    if lines:
+        st.caption(
+            "Dauerhaft merken (lokale App): Diese Zeilen in "
+            "einstellungen.ini eintragen, den Abschnitt nur einmal.")
+        st.code(f"[{ui_model.PRODUCTS_SECTION}]\n" + "\n".join(lines),
+                language=None)
 
 
 def _render_etf_confirmation_widgets():
@@ -3483,6 +3543,7 @@ def render_kap_inv():
     etf_wht = final['etf_wht']
 
     _render_etf_confirmation_widgets()
+    _render_product_settings_hint()
 
     kap_inv_lines = kap_inv_form.get('lines', [])
     kap_inv_distribution_control = sum(
@@ -4058,6 +4119,7 @@ def render_prueffaelle():
     _render_partnership_details()
     _render_no_invstg_override_picker()
     _render_so_override_picker()
+    _render_product_settings_hint()
 
 
 # ── Renderer: Rechenwege ─────────────────────────────────────────────────────
@@ -4529,9 +4591,14 @@ def _render_catalogs():
     if traded_product_isins:
         # Rangfolge wie in der Engine: Anlage SO vor Kein Investmentfonds.
         manual_classifications = {
+            isin: ui_model.TFS_TO_CLASSIFICATION[rate]
+            for isin, rate in _dom['etf_overrides'].items()
+            if toggles['invstg']
+        }
+        manual_classifications.update({
             isin: 'no_invstg'
             for isin in d.get('no_invstg_overrides_applied', []) or []
-        }
+        })
         manual_classifications.update({
             isin: 'anlage_so'
             for isin in d.get('anlage_so_overrides_applied', []) or []
@@ -4553,7 +4620,7 @@ def _render_catalogs():
             f"und {len(report_catalog_rows) - report_kap_inv_count} "
             "über einen anderen Steuerpfad. Unbekannte ISINs bleiben "
             "ausdrücklich unklassifiziert, solange sie nicht im Bereich "
-            "Prüffälle manuell zugeordnet sind."
+            "Anlage KAP-INV oder Prüffälle zugeordnet sind."
         )
         render_classification_catalog(
             report_catalog_rows,
@@ -5299,6 +5366,10 @@ def _build_excel(trade_details, trades_by_topf, export_context):
         ("Anlage KAP", "Zeile 38 - Solidaritätszuschlag", f['zeile_38'], ""),
         ("Anlage KAP", "Zeile 41 - ausl. Quellensteuer", f['quellensteuer'], ""),
     ]
+    summary_rows += [
+        (f"Formular {steuerjahr}", f"Zeile {line} - {label}", value,
+         "statt der Zeile oben eintragen")
+        for line, label, value in export_context['old_form_lines']]
     if has_etf:
         for line in kap_inv_form_export.get('lines', []):
             note = (
@@ -5517,7 +5588,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
                 if source == 'pnl_summary': anmerkung = 'Aus IBKR PnL-Summary'
                 elif source == 'tbill_maturity': anmerkung = 'Rückzahlung bei Fälligkeit (IBKR-Ergebnis vor Tageskurs)'
                 elif source == 'stillhalter_korrektur': anmerkung = r.get('description', 'Korrektur')
-                elif source == 'zufluss': anmerkung = r.get('description', 'Zufluss §11 EStG')
+                elif source == 'zufluss': anmerkung = r.get('description', 'Zufluss, § 20 Abs. 1 Nr. 11 EStG')
                 elif source == 'zufluss_korrektur': anmerkung = r.get('description', 'Vorjahres-Korrektur')
                 elif source == 'tageskurs_korrektur': anmerkung = r.get('description', 'Tageskurs')
                 elif source == 'cross_year_put_korrektur': anmerkung = r.get('description', 'Cross-Year Put-Korrektur')
@@ -5569,6 +5640,16 @@ def _build_excel(trade_details, trades_by_topf, export_context):
 
 
 # ── Export: Textreport ───────────────────────────────────────────────────────
+
+def _old_form_text():
+    """Block für das Formular 2021 bis 2024, sonst leer."""
+    lines = ui_model.form_until_2024_lines(final)
+    if not lines:
+        return ''
+    return (f'\nFORMULAR {steuerjahr} (diese Zeilen statt der obigen eintragen)\n'
+            + ''.join(f'  Zeile {line} ({label}): {fmt_de(value)} EUR\n'
+                      for line, label, value in lines))
+
 
 def _build_text_report():
     etf_wht = final["etf_wht"]
@@ -6004,12 +6085,36 @@ ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}{zufluss_off_header}
   Zeile 22 (Verluste o. Aktien): {fmt_de(final['zeile_22']):>8} EUR{fx_partial_suffix}
   Zeile 23 (Aktienverluste): {fmt_de(final['zeile_23']):>11} EUR
   Zeile 41 (ausl. Quellensteuer): {fmt_de(final['quellensteuer']):>8} EUR
-{de_kest_export}{kap_inv_entries_export}{"" if not has_so_data else chr(10) + "ANLAGE SO (§23 EStG): PRIVATE VERÄUSSERUNGSGESCHÄFTE" + chr(10) + f"  Physische Gold-ETCs (BFH VIII R 35/14, VIII R 4/15)" + chr(10) + f"  Steuerpflichtig (≤ 1J): {fmt_de(so_taxable):>12} EUR  → Anlage SO" + chr(10) + f"  Steuerfrei (> 1J):      {fmt_de(so_free):>12} EUR" + chr(10)}═══════════════════════════════════════════════════
+{_old_form_text()}{de_kest_export}{kap_inv_entries_export}{"" if not has_so_data else chr(10) + "ANLAGE SO (§23 EStG): PRIVATE VERÄUSSERUNGSGESCHÄFTE" + chr(10) + f"  Physische Gold-ETCs (BFH VIII R 35/14, VIII R 4/15)" + chr(10) + f"  Steuerpflichtig (≤ 1J): {fmt_de(so_taxable):>12} EUR  → Anlage SO" + chr(10) + f"  Steuerfrei (> 1J):      {fmt_de(so_free):>12} EUR" + chr(10)}═══════════════════════════════════════════════════
 """
     return report_text
 
 
 # ── Renderer: Export ─────────────────────────────────────────────────────────
+
+def _is_minor_correction(lot):
+    """Wechselkurs-Korrektur unter einem halben Cent, ohne eigene Zeile.
+
+    Zeilen mit geschätztem Eröffnungskurs bleiben auch bei Delta 0 sichtbar:
+    Erst der echte Kurs zeigt, ob es eine Korrektur gibt.
+    """
+    return (abs(lot.get('delta_eur', 0)) < 0.005
+            and not lot.get('fx_open_substitute_date'))
+
+
+def _minor_corrections():
+    """Je Topf die Korrekturen ohne eigene Zeile, für die Summen."""
+    rows = defaultdict(list)
+    if d.get('trade_details') and tageskurs_aktiv:
+        for lot in filter(_is_minor_correction, d.get('fx_correction_details', [])):
+            rows[lot.get('topf', 'Topf2')].append({
+                'source': 'tageskurs_korrektur', 'is_minor': True,
+                'symbol': lot.get('symbol', ''),
+                'assetCategory': lot.get('assetCategory', ''),
+                'quantity': lot.get('quantity', ''),
+                'pnl_eur': lot.get('delta_eur', 0)})
+    return rows
+
 
 def _build_export_trade_details():
     """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle).
@@ -6024,12 +6129,30 @@ def _build_export_trade_details():
     if not zuflussprinzip_aktiv:
         trade_details = [row for row in trade_details
                          if row.get('source') != 'zufluss_korrektur']
+    else:
+        # Prämien angedienter Vorjahres-Shorts zieht build_final_values ab;
+        # ohne Gegenzeile wiche die Summe der Geschäfte vom Formular ab.
+        trade_details += [{
+            'dateTime': det['assignment_date'],
+            'reportDate': det['assignment_date'],
+            'symbol': det['symbol'], 'isin': '',
+            'description': (f'Prämie gehört ins Verkaufsjahr '
+                            f'{det["orig_sell_year"]}'),
+            'assetCategory': det.get('assetCategory') or 'OPT',
+            'subCategory': '', 'buySell': '', 'openClose': '',
+            'quantity': str(det['quantity']),
+            'transactionType': 'Zufluss-Korrektur', 'currency': '',
+            'tradePrice': 0, 'cost': 0, 'proceeds': 0, 'fifoPnlRealized': 0,
+            'fxRateToBase': 0, 'pnl_eur': round(-det['premium_eur'], 5),
+            'topf': 'Topf2', 'strike': det['strike'], 'expiry': det['expiry'],
+            'putCall': det['putCall'], 'multiplier': '',
+            'underlyingSymbol': (det.get('underlyingSymbol')
+                                 or (det['symbol'].split() or [''])[0]),
+            'source': 'zufluss_korrektur',
+        } for det in cross_year_details]
     if has_trade_details and tageskurs_aktiv:
         for lot in d.get('fx_correction_details', []):
-            # Zeilen mit geschätztem Eröffnungskurs bleiben auch bei Delta 0
-            # sichtbar: Erst der echte Kurs zeigt, ob es eine Korrektur gibt.
-            if (abs(lot.get('delta_eur', 0)) < 0.005
-                    and not lot.get('fx_open_substitute_date')):
+            if _is_minor_correction(lot):
                 continue
             underlying_parts = (lot.get('underlyingSymbol', '')
                                 or lot.get('symbol', '') or '').split()
@@ -6058,6 +6181,17 @@ def _build_export_trade_details():
                 note += (f' · IBKR-Buchungskurs {lot["fx_booked"]:.6g}, '
                          f'Anteil Ergebnis auf Handelstag-Kurs '
                          f'{fmt_de(booking_delta)} EUR')
+            # Kurzfassung für den HTML-Bericht, solange nichts zu erklären ist.
+            short_note = ''
+            if not (lot.get('fx_open_substitute_date')
+                    or lot.get('fx_open_ecb_date')
+                    or lot.get('invstg_basis_adjustment_raw', 0) > 0
+                    or lot.get('topf') == 'KAP-INV'):
+                short_note = (f'Wechselkurs bei Eröffnung {fmt_de(lot["fx_open"], 5)}, '
+                              f'bei Schließung {fmt_de(lot["fx_close"], 5)}')
+                if abs(booking_delta) >= 0.005 and lot.get('fx_booked'):
+                    short_note += (', gebucht von IBKR '
+                                   f'{fmt_de(lot["fx_booked"], 5)}')
             if lot.get('invstg_basis_adjustment_raw', 0) > 0:
                 note += (' · KAP-INV-AK inkl. zusätzlicher ausländischer '
                          'Basisreduktion (z. B. ROC) auf Put-Strike '
@@ -6075,6 +6209,7 @@ def _build_export_trade_details():
                 'dateTime': close_dt, 'reportDate': close_dt,
                 'symbol': lot.get('symbol', ''),
                 'description': note,
+                'short_description': short_note,
                 'isin': lot.get('isin', ''),
                 'assetCategory': lot.get('assetCategory', ''),
                 'subCategory': lot.get('subCategory', ''),
@@ -6085,6 +6220,7 @@ def _build_export_trade_details():
                 'cost': lot.get('cost', 0),
                 'proceeds': 0, 'fifoPnlRealized': 0, 'fxRateToBase': 0,
                 'pnl_eur': delta_eur, 'topf': lot.get('topf', 'Topf2'),
+                'pnl_before_exemption_eur': lot['delta_eur'],
                 'strike': '', 'expiry': '', 'putCall': '', 'multiplier': '',
                 'underlyingSymbol': underlying,
                 'source': 'tageskurs_korrektur',
@@ -6095,8 +6231,38 @@ def _build_export_trade_details():
     return trade_details
 
 
+def _html_context(export_context):
+    """Werte und Beschriftungen für die Aufstellung und die Währungsseite."""
+    return {
+        'tax_year': steuerjahr,
+        'created_at': created_at,
+        'accounts': account_names,
+        'base_currency': export_context['base_currency'],
+        'final': final,
+        'period': preview,
+        'kap_inv_lines': export_context['kap_inv_form'].get('lines', []),
+        'so_values': (so_taxable, so_free) if has_so_data else None,
+        'notices': [n for n in vm['notices'] if n['class'] != 'fehler'],
+        'topf_labels': [(key, topf_readable[key]) for key in EXPORT_TOPF_ORDER],
+        'category_labels': cat_labels,
+        'group_key': _get_group_key,
+        # Ausgeblendete Schalter gelten als aus, ändern hier aber nichts.
+        'switched_off': {
+            key for key, available in vm['toggle_availability'].items()
+            if available and not toggles[key]},
+        'debit_interest': d['debit_interest_eur'],
+        'fx_source': fx_source,
+        # Je Konto, weil jedes Konto einen eigenen Kontoauszug hat.
+        'statements': [
+            {'account_id': ', '.join(report['audit']['account_ids']) or name,
+             'report': report, 'toggles': toggles,
+             'final': ui_model.build_final_values(report, toggles)}
+            for report, name in zip(reports, account_names)],
+    }
+
+
 def _build_exports():
-    """XLSX + TXT genau einmal pro view_key erzeugen (lazy, nur im aktiven
+    """XLSX, TXT und HTML genau einmal pro view_key erzeugen (lazy, nur im aktiven
     Export-Renderer). Nach jeder Fondsbestätigung oder Toggle-Änderung
     ändert sich der view_key; ein alter Export wird nie ausgeliefert."""
     cache = st.session_state.get('export_cache')
@@ -6110,6 +6276,7 @@ def _build_exports():
 
     export_context = {
         'final': final,
+        'old_form_lines': ui_model.form_until_2024_lines(final),
         'preview': preview,
         'fx_review_note': fx_review_text,
         'base_currency': d.get('base_currency', 'USD'),
@@ -6132,6 +6299,14 @@ def _build_exports():
                                              or prior_zufluss_details)
             else ''),
     }
+    html_context = _html_context(export_context)
+    minor = _minor_corrections()
+    html_rows = {topf: rows + minor[topf]
+                 for topf, rows in trades_by_topf.items()}
+    if not invstg_aktiv and html_rows.get('KAP-INV'):
+        # Ohne InvStG stehen die Fonds bei den Aktien (build_final_values).
+        html_rows['Topf1'] = html_rows.get('Topf1', []) + [
+            {**row, 'is_fund': True} for row in html_rows.pop('KAP-INV')]
     xlsx_data = None
     xlsx_error = None
     try:
@@ -6148,6 +6323,16 @@ def _build_exports():
         'xlsx_error': xlsx_error,
         'txt': _build_text_report(),
         'n_details': len(trade_details),
+        'tax_office': tax_office_report.build_tax_office_report(
+            html_context, html_rows),
+        'currency': currency_report.build_currency_report(html_context),
+        # Konten, deren Abweichung vom Kontoauszug nicht ganz erklärt ist.
+        'unexplained': [
+            (item['account_id'], bridge['rest'])
+            for item in html_context['statements']
+            if (bridge := statement_bridge.build_bridge(
+                item['report'], item['final'], item['toggles']))
+            and not statement_bridge.is_explained(bridge)],
         'trade_sums': {
             key: sum(float(r.get('pnl_eur') or 0) for r in rows)
             for key, rows in trades_by_topf.items()
@@ -6163,6 +6348,26 @@ def _build_exports():
     return cache
 
 
+def _open_in_browser_button(label, document):
+    """Schaltfläche, die ``document`` ohne Speichern in einem Tab öffnet.
+
+    Streamlit kann nur herunterladen. Der Link zeigt deshalb auf eine
+    Kopie im Speicher des Browsers, sie gilt, solange die App offen ist.
+    """
+    # <\/ hält ein </script> im Bericht davon ab, dieses Skript zu beenden.
+    content = json.dumps(document).replace('</', '<\\/')
+    components.html(
+        '<style>body{margin:0}a{display:block;box-sizing:border-box;'
+        'padding:11px;border:1px solid #5b84cf;border-radius:8px;'
+        'text-align:center;text-decoration:none;color:#5f8fe8;'
+        'font:14px/20px "Source Sans Pro",system-ui,sans-serif}'
+        'a:hover{background:#5b84cf22}</style>'
+        f'<a id="open" target="_blank">{html.escape(label)}</a><script>'
+        'document.getElementById("open").href=URL.createObjectURL('
+        f'new Blob([{content}],{{type:"text/html;charset=utf-8"}}))</script>',
+        height=46)
+
+
 def render_export():
     st.markdown('<p class="page-title">Export</p>', unsafe_allow_html=True)
     provisional = bool(preview or final['fx_incomplete'])
@@ -6175,8 +6380,8 @@ def render_export():
         "Vorläufiger Zwischenstand der Buchungen. Die Steuerschätzung und "
         "simulierte Glattstellungen sind in den Exporten nicht enthalten."
         if preview else
-        "Excel mit Einzelnachweisen je Topf, Textreport zum Kopieren. Beide "
-        "enthalten dieselben finalen Werte wie die Übersicht."
+        "Excel mit Einzelnachweisen je Topf, Textreport zum Kopieren, "
+        "Berichte zum Lesen und Drucken."
     )
     exports = _build_exports()
 
@@ -6246,6 +6451,50 @@ def render_export():
     )
     with st.expander("Report als Text anzeigen (zum Kopieren)"):
         st.code(exports['txt'], language=None)
+
+    section_title("Aufstellung für das Finanzamt")
+    _open_in_browser_button(
+        ('Vorläufige Aufstellung im Browser öffnen' if provisional
+         else 'Aufstellung im Browser öffnen'), exports['tax_office'])
+    st.download_button(
+        label=('Vorläufige Aufstellung als HTML herunterladen' if provisional
+               else 'Aufstellung als HTML herunterladen'),
+        data=exports['tax_office'],
+        file_name=filename + '_finanzamt.html',
+        mime="text/html",
+        use_container_width=True,
+    )
+    st.caption(
+        "Zum Lesen neben dem Kontoauszug: Überleitung zum Ergebnis von "
+        "Interactive Brokers, Belege und alle Einzelgeschäfte. Bereiche "
+        "lassen sich auf- und zuklappen; gedruckt wird immer alles, im "
+        "Querformat."
+    )
+    for account, rest in exports['unexplained']:
+        st.warning(
+            f"Konto {account}: {fmt_de(rest)} EUR Unterschied zum Kontoauszug "
+            "lassen sich keinem Posten der Überleitung zuordnen. Die "
+            "Aufstellung nennt sie „Übrige Unterschiede“. Bitte vor der Abgabe "
+            "klären.")
+    if exports['currency']:
+        _open_in_browser_button(
+            'Fremdwährungsbewegungen im Browser öffnen', exports['currency'])
+        st.download_button(
+            label='Fremdwährungsbewegungen als HTML herunterladen',
+            data=exports['currency'],
+            file_name=filename + '_fremdwaehrung.html',
+            mime="text/html",
+            use_container_width=True,
+        )
+        st.caption(
+            "Eigene Seite mit allen Buchungen hinter dem Währungsergebnis, "
+            "falls das Finanzamt danach fragt."
+        )
+    open_reviews = sum(n['class'] == 'prueffall' for n in vm['notices'])
+    if open_reviews:
+        st.warning(
+            f"Offene Prüffälle: {open_reviews}. Die Aufstellung nennt sie "
+            "nicht. Vor dem Einreichen klären.")
 
 
 # ── Dispatch: genau ein aktiver Renderer ─────────────────────────────────────

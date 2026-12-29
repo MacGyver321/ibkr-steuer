@@ -301,6 +301,34 @@ def test_identical_history_fills_survive_the_merge():
         assert len(trades) == 6 and duplicates == 0
 
 
+def test_fee_correction_of_the_next_year_reaches_the_trade():
+    """Nur Korrekturen der Handelsgebühr zählen, je Geschäft eine Summe."""
+    def line(trade, amount, level="Currency", text="Commission Computed After Trade Reported (X)"):
+        return (f'<StatementOfFundsLine activityCode="ADJ" tradeID="{trade}" currency="USD" '
+                f'activityDescription="{text}" amount="{amount}" levelOfDetail="{level}" '
+                'date="2025-01-02" reportDate="2025-01-02" />')
+
+    def trade(trade_id):
+        return (f'<Trade tradeID="{trade_id}" transactionID="{trade_id}" levelOfDetail="EXECUTION" '
+                'assetCategory="OPT" currency="USD" ibCommission="-1" quantity="-1" '
+                'symbol="X 1 P" conid="1" tradePrice="1" underlyingSymbol="X" '
+                'underlyingConid="9" openCloseIndicator="O" '
+                'dateTime="2024-12-31 10:00:00" tradeDate="2024-12-31" reportDate="2024-12-31" />')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        history = write_xml(tmp, "2024.xml", "2024-01-01", "2024-12-31",
+                            f"<Trades>{trade('1')}{trade('2')}</Trades>")
+        current = write_xml(tmp, "2025.xml", "2025-01-01", "2025-12-31", "<StmtFunds>" + "".join([
+            line("1", "1"), line("1", "-0.75"), line("1", "0.9", "BaseCurrency"),
+            line("2", "5", text="Option Cash Settlement")]) + "</StmtFunds>")
+        out_dir = os.path.join(tmp, "out")
+        extract([history, current], out_dir)
+        trades = {row["tradeID"]: row for row in read_csv(out_dir, "trades.csv")}
+        assert float(trades["1"]["commissionCorrection"]) == 0.25
+        assert trades["1"]["ibCommission"] == "-1"
+        assert not trades["2"]["commissionCorrection"]
+
+
 def test_overlapping_exports_of_one_account_are_rejected():
     """Dieselben Buchungen in zwei Dateien zaehlten doppelt. Ein Zeitraum, der
     nur bis in den Dezember des Vorjahres zurueckreicht, bucht dort nichts und

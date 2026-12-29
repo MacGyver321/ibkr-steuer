@@ -311,6 +311,9 @@ def run_synthetic_tests(names):
 
 def main(names):
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    # Eigene Voreinstellungen dürfen die erwarteten Werte nicht verändern.
+    import ui_model
+    ui_model.SETTINGS_FILE = os.devnull
     if names:
         return run_synthetic_tests(names)
 

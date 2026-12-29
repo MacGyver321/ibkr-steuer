@@ -16,6 +16,9 @@ final_entries_2025.txt
 all_tax_entries.txt
 tax_report_2025.txt
 
+# Eigene Voreinstellungen (Vorlage: einstellungen.beispiel.ini)
+einstellungen.ini
+
 # Debug/verify scripts (personal)
 debug_*.py
 verify_*.py

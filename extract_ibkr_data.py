@@ -120,6 +120,7 @@ CASH_REPORT_GROUPS = {
     'cfd_charges': ('cfdCharges',),
 }
 FUNDS_GAPS_CSV = 'funds_gaps.csv'
+PRIOR_TRANSACTION_TAXES_CSV = 'prior_transaction_taxes.csv'
 
 
 def funds_gap(stmt, base_currency):
@@ -480,6 +481,44 @@ def _trades_and_lots(export, base):
     return trades, lots
 
 
+def _add_commission_corrections(trades, exports):
+    """Sum of later fee corrections per trade as ``commissionCorrection``.
+
+    IBKR reverses the old fee and books the new one as ADJ rows; the trade
+    keeps its old ``ibCommission``. The correction can be in the export of the
+    following year. Evidence for the reports only: ``fifoPnlRealized`` and the
+    CLOSED_LOTs already contain it.
+    """
+    corrections = {}
+    for export in exports:
+        for row in rows_of(export['stmt'], 'StmtFunds'):
+            if (row.get('activityCode') == 'ADJ' and row.get('tradeID')
+                    and row.get('levelOfDetail') == 'Currency'
+                    and row.get('activityDescription', '').startswith(
+                        'Commission Computed After Trade Reported')):
+                key = row.get('tradeID'), row.get('currency')
+                corrections[key] = (corrections.get(key, 0.0)
+                                    + float(row.get('amount') or 0))
+    for trade in trades:
+        correction = corrections.get((trade.get('tradeID'), trade.get('currency')))
+        if correction:
+            trade['commissionCorrection'] = repr(correction)
+
+
+def _transaction_taxes(export, base):
+    """TTAX bookings of an earlier year: the tax counts when the shares are sold."""
+    rows = [normalize_ibkr_row(row.attrib)
+            for row in rows_of(export['stmt'], 'StmtFunds')
+            if (row.get('activityCode') or '').strip().upper() == 'TTAX']
+    # Each booking is listed once per level.
+    in_base = [r for r in rows if r.get('levelOfDetail') == 'BaseCurrency']
+    rows = in_base or rows
+    if export['currency'] != base:
+        for row in rows:
+            row[HISTORY_BASE_FIELD] = export['currency']
+    return rows
+
+
 def _option_transfers(export, base):
     rows = []
     for row in rows_of(export['stmt'], 'Transfers'):
@@ -505,7 +544,8 @@ def _pnl_summary(exports):
                 'assetCategory', 'conid', 'isin', 'symbol', 'levelOfDetail'))
             if key in total:
                 for f in ('realizedSTProfit', 'realizedLTProfit',
-                          'realizedSTLoss', 'realizedLTLoss'):
+                          'realizedSTLoss', 'realizedLTLoss',
+                          'totalRealizedPnl'):
                     total[key][f] = str(float(total[key].get(f) or 0)
                                         + float(row.get(f) or 0))
             else:
@@ -591,7 +631,7 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
     The latest end date is the tax year. Its exports (one or several without
     overlap) supply every section. Earlier years supply only what a closing in
     the tax year refers to: trades, corporate actions, option transfers,
-    exchange rates and the currency ledger. ``other_rates`` and
+    transaction taxes, exchange rates and the currency ledger. ``other_rates`` and
     ``other_put_assignments`` come from the other exports of the upload.
     """
     exports = order_exports(exports)
@@ -606,6 +646,7 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
     # Tax year first: on equal keys the engine keeps the first row.
     ordered = current + history
     executed = [_trades_and_lots(e, base) for e in ordered]
+    _add_commission_corrections([t for trades, _ in executed for t in trades], ordered)
     rates = {}
     for row in [r for e in ordered for r in extract_conversion_rates(e['stmt'])
                 ] + list(other_rates):
@@ -618,6 +659,8 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'closed_lots.csv': [
             r for _, lots in executed[:len(current)] for r in lots],
         'statement_of_funds.csv': section('StmtFunds'),
+        PRIOR_TRANSACTION_TAXES_CSV: [
+            r for e in history for r in _transaction_taxes(e, base)],
         'financial_instruments.csv': section('SecuritiesInfo'),
         'corporate_actions.csv': section('CorporateActions', ordered),
         'transfers.csv': [r for e in ordered for r in _option_transfers(e, base)],
@@ -641,7 +684,13 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
             # Without the section in any export a split stays invisible.
             'corporate_actions_section': 'present' if all(
                 e['stmt'].find('CorporateActions') is not None
-                for e in exports) else 'missing'}],
+                for e in exports) else 'missing',
+            # A total of only some exports is not the total of the year.
+            'statement_summary_section': 'present' if all(
+                len(rows_of(e['stmt'], 'FIFOPerformanceSummaryInBase'))
+                and all(row.get('totalRealizedPnl') for row in rows_of(
+                    e['stmt'], 'FIFOPerformanceSummaryInBase'))
+                for e in current) else 'missing'}],
         **_fx_references(current, base),
     }
     for name, rows in write.items():
