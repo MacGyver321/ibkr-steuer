@@ -1709,6 +1709,44 @@ def _fx_ledger_book(position, amount, rate, origin=''):
     return closed
 
 
+def currency_balances(ledger_rows, tax_year):
+    """Anfangs- und Endbestand je Währung laut Kontoauszug des Steuerjahrs.
+
+    Leer, wenn einem Export die Kontobuchungen fehlen; ein geratener Bestand
+    wäre schlimmer als keiner. ``closing`` ist None ohne Cash Report.
+    """
+    rows = [row for row in ledger_rows
+            if getattr(parse_date(row.get('periodTo')), 'year', None) == tax_year]
+    if any(row['kind'] == 'missing' for row in rows):
+        return {}
+    balances = {}
+    for row in sorted(rows, key=lambda item: item['periodTo']):
+        amount = safe_float(row.get('amount'), 0.0)
+        if row['kind'] == 'start' and row.get('amount'):
+            balance = balances.setdefault(row['currency'], {'opening': amount})
+            # Der Endbestand eines früheren Exports ist nicht der des Jahres.
+            balance['closing'] = None
+        elif row['kind'] == 'end' and row['currency'] in balances:
+            balances[row['currency']]['closing'] = amount
+    return balances
+
+
+def cash_activities(ledger_rows):
+    """Kürzel der Kontobuchung je Tag, Währung und Betrag; '' wenn mehrdeutig.
+
+    IBKR nennt Zinsen und Überweisungen in den Devisenbuchungen beide
+    „Net cash activity“.
+    """
+    codes = {}
+    for row in ledger_rows:
+        if row['kind'] == 'booking':
+            key = (row['reportDate'], row['currency'],
+                   round(safe_float(row.get('amount'), 0.0), 2))
+            code = row.get('activityCode', '')
+            codes[key] = code if codes.get(key, code) == code else ''
+    return codes
+
+
 def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year):
     """FX result on foreign balances in EUR, FIFO over all cash bookings.
 
@@ -11074,6 +11112,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     fx_option_a_meta = {}
     fx_unresolved = []  # Offene Konto-FX-Sektion; Nullen unten sind nur Summanden.
     fx_ledger_audit = []  # Belege der eigenen FIFO je Währung
+    ledger_rows = load_csv(os.path.join(ib_tax_dir, 'fx_ledger.csv'))
+    cash_activity = cash_activities(ledger_rows)
     tax_fx_rows = []
     if os.path.exists(fx_pnl_path):
         tax_fx_rows = [
@@ -12358,11 +12398,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             for row in load_csv(summary_path)
         ] if (os.path.exists(summary_path)
               and statement_summary_section != 'missing') else [],
+        "currency_balances": currency_balances(ledger_rows, tax_year),
         "currency_bookings": [
             {'dateTime': row.get('dateTime') or row.get('reportDate') or '',
              'description': row.get('activityDescription', ''),
              'currency': (row.get('fxCurrency') or '').strip().upper(),
              'code': row.get('code', ''),
+             'activity': cash_activity.get((
+                 row.get('reportDate'), (row.get('fxCurrency') or '').strip().upper(),
+                 round(safe_float(row.get('quantity'), 0.0), 2)), ''),
              **{key: safe_float(row.get(key), 0.0)
                 for key in ('quantity', 'cost', 'proceeds')},
              'realized': safe_float(row.get('realizedPL'), 0.0),

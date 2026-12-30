@@ -37,9 +37,9 @@ from etf_classification import (
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 63  # Gewinn und Verlust laut Kontoauszug getrennt.
+SCHEMA_VERSION = 64  # Bestände und Kontobuchungen der Fremdwährungen.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 55  # Formularwerte im Wortlaut der Anlage KAP.
+VIEW_SCHEMA_VERSION = 56  # Fremdwährungsbewegungen mit Saldo und Wechselkurs.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

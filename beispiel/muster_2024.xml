@@ -91,7 +91,13 @@
 <StatementOfFundsLine accountId="U1234567" transactionID="1039" activityCode="DINT" activityDescription="USD Debit Interest for Sep-2024" symbol="" isin="" conid="" assetCategory="" date="2024-10-03" reportDate="2024-10-03" settleDate="2024-10-03" levelOfDetail="Currency" currency="USD" amount="-8.3" fxRateToBase="0.852" actionID=""/>
 <StatementOfFundsLine accountId="U1234567" transactionID="1040" activityCode="OFEE" activityDescription="Market Data Subscription" symbol="" isin="" conid="" assetCategory="" date="2024-02-04" reportDate="2024-02-04" settleDate="2024-02-04" levelOfDetail="BaseCurrency" currency="EUR" amount="-14.01" fxRateToBase="1" actionID=""/>
 <StatementOfFundsLine accountId="U1234567" transactionID="1040" activityCode="OFEE" activityDescription="Market Data Subscription" symbol="" isin="" conid="" assetCategory="" date="2024-02-04" reportDate="2024-02-04" settleDate="2024-02-04" levelOfDetail="Currency" currency="USD" amount="-14.5" fxRateToBase="0.966" actionID=""/>
+<StatementOfFundsLine accountId="U1234567" transactionID="900" activityCode="ADJ" activityDescription="Zufluss aus Umtausch" currency="USD" date="2024-01-20" reportDate="2024-01-20" amount="5000" balance="5000" levelOfDetail="Currency"/>
+<StatementOfFundsLine accountId="U1234567" transactionID="901" activityCode="BUY" activityDescription="Kauf von Wertpapieren" currency="USD" date="2024-06-18" reportDate="2024-06-18" amount="-3000" balance="2000" levelOfDetail="Currency"/>
+<StatementOfFundsLine accountId="U1234567" transactionID="902" activityCode="BUY" activityDescription="Kauf von Wertpapieren" currency="USD" date="2024-09-12" reportDate="2024-09-12" amount="-1500" balance="500" levelOfDetail="Currency"/>
 </StmtFunds>
+<CashReport>
+<CashReportCurrency accountId="U1234567" currency="USD" levelOfDetail="Currency" startingCash="0" endingCash="500"/>
+</CashReport>
 <FxTransactions>
 <FxTransaction accountId="U1234567" functionalCurrency="EUR" fxCurrency="USD" activityDescription="Zufluss aus Umtausch" dateTime="2024-01-20 16:00:00" reportDate="2024-01-20" quantity="5000" proceeds="-4500.0" cost="4500.0" realizedPL="0" code="O" levelOfDetail="TRANSACTION"/>
 <FxTransaction accountId="U1234567" functionalCurrency="EUR" fxCurrency="USD" activityDescription="Kauf von Wertpapieren" dateTime="2024-06-18 16:00:00" reportDate="2024-06-18" quantity="-3000" proceeds="2700.0" cost="-2635.8" realizedPL="64.2" code="C" levelOfDetail="TRANSACTION"/>
