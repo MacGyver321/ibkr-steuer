@@ -285,7 +285,33 @@ def test_bar_leads_to_every_section():
     report = _export(2022)['tax_office']
     bar, = re.findall(r'<div class="bar">.*?</div>', report)
     assert (re.findall(r'href="#([^"]+)"', bar)
-            == re.findall(r'<h2 id="([^"]+)"', report))
+            == re.findall(r'<details class="group" id="([^"]+)" open><summary><h2>',
+                          report))
+
+
+def test_contracts_of_one_underlying_stand_closer():
+    def option(underlying, strike):
+        return {'assetCategory': 'OPT', 'source': 'trades', 'pnl_eur': 1.0,
+                'symbol': f'{underlying} {strike}', 'underlyingSymbol': underlying}
+    html = _direct({'Topf2': [option('AAA', 1), option('AAA', 2), option('BBB', 1)]},
+                   group_key=lambda row: row['underlyingSymbol'])
+    assert re.findall(r'<tr class="(sum[^"]*)"', html) == ['sum near'] * 2
+
+
+def test_single_option_has_the_sum_of_its_underlying_only():
+    row = {'assetCategory': 'OPT', 'source': 'trades', 'pnl_eur': 1.0,
+           'symbol': 'BBB 1', 'underlyingSymbol': 'BBB'}
+    for category, expected in (('OPT', ['BBB', 'Summe BBB']), ('STK', [])):
+        html = _direct({'Topf2': [{**row, 'assetCategory': category}]},
+                       group_key=lambda item: item['underlyingSymbol'])
+        assert re.findall(r'<tr class="group"><td[^>]*>([^<]*)', html) == expected
+        assert ('<tr class="sum"' in html) == (category == 'STK')
+
+
+def test_stocks_do_not_repeat_the_name_of_their_section():
+    row = {'assetCategory': 'STK', 'source': 'trades', 'symbol': 'XYZ',
+           'isin': 'US1', 'pnl_eur': 1.0}
+    assert '>XYZ · US1</td>' in _direct({'Topf1': [{**row, 'topf': 'Topf1'}]})
 
 
 def test_text_from_ibkr_is_escaped():
@@ -466,6 +492,30 @@ def test_correction_names_a_rate_missing_in_the_column():
         'Eröffnung umgerechnet mit EZB-Referenzkurs 0,95 (01.02.2025)']
 
 
+def test_opening_shows_the_rate_used_instead_of_the_booked_one():
+    """Eine Andienung bucht IBKR am Folgetag, gerechnet wird mit ihrem Tag."""
+    def contract(**rates):
+        row = {'symbol': 'ABC', 'assetCategory': 'STK', 'currency': 'USD'}
+        opening = {'buySell': 'BUY', 'quantity': 1, 'tradePrice': 1.0,
+                   'ibCommission': 0, 'derived': False, 'fxRateToBase': 0.94,
+                   'transactionID': '7', 'dateTime': '2025-02-01 16:20:00',
+                   'used_rate': 0.93}
+        closings = [{**row, 'source': 'trades', 'openClose': 'C', 'pnl_eur': 1.0,
+                     'buySell': 'SELL', 'fxRateToBase': 0.94, 'transactionID': tid,
+                     'dateTime': f'2025-02-0{tid} 10:00:00', 'openings': [opening]}
+                    for tid in ('2', '3')]
+        correction = {**row, 'source': 'tageskurs_korrektur', 'pnl_eur': 1.0,
+                      'closingTransactionID': '2',
+                      'correction_rates': {'opening': (0.93, '2025-02-01'), **rates}}
+        return _direct({'Topf1': [*closings, correction]})
+    html = contract()
+    # Eröffnung und beide Zeilen „aus #1“, die Verkäufe behalten ihren Kurs.
+    assert html.count('>0,93000<') == 3 and html.count('>0,94000<') == 2
+    assert _notes(html) == []
+    assert _notes(contract(opening_source='EZB-Referenzkurs')) == [
+        'Eröffnung umgerechnet mit EZB-Referenzkurs 0,93 (01.02.2025)']
+
+
 def test_corrections_of_several_lots_are_one_line():
     html = _corrected(opening_rate=None, lots=3)
     row, = re.findall(r'<tr class="correction">.*?</tr>', html)
@@ -589,8 +639,8 @@ def test_correction_leads_from_the_value_of_ibkr_to_the_result():
     rows = _rows(_direct({'Topf1': _bought_once_sold_twice()}))
     assert 'correction' not in [css for css, _ in rows]
     assert [cells[4:5] + cells[-5:] for css, cells in rows if css == 'closing'] == [
-        ['-1', '1,50 USD', '0,8', '(1,20)', '-1,00', '0,20'],
-        ['-1', '2,50 USD', '0,8', '(2,00)', '-1,05', '0,95']]
+        ['-1', '1,50 USD', '0,80000', '(1,20)', '-1,00', '0,20'],
+        ['-1', '2,50 USD', '0,80000', '(2,00)', '-1,05', '0,95']]
     total, = [cells for css, cells in rows if css == 'sum']
     assert total == ['Summe', '4,00 USD', '', '(3,20)', '-2,05', '1,15']
 
@@ -606,8 +656,8 @@ def test_open_premium_has_no_value_of_ibkr():
          'fifoPnlRealized': 10.0, 'pnl_eur': 8.0}]})
     rows = dict(_rows(html))
     assert rows['open'][4] == '-1'
-    assert rows['open'][-5:] == ['', '0,8', '', '40,00', '40,00']
-    assert rows['sum'] == ['Summe', '10,00 USD', '', '(8,00)', '40,00', '48,00']
+    assert rows['open'][-5:] == ['', '0,80000', '', '40,00', '40,00']
+    assert rows['group'] == ['Summe XYZ', '10,00 USD', '', '(8,00)', '40,00', '48,00']
     assert 'offen, 50,00 USD' in _notes(html)
 
 
@@ -672,19 +722,20 @@ def test_premium_of_prior_year_hangs_below_its_only_closing():
         assert re.findall(r'<tr class="(prior[^"]*)"', html) == [expected]
 
 
-def test_premium_of_prior_year_reads_as_a_sentence():
+def test_premium_of_prior_year_starts_at_the_columns():
     prior = {'symbol': 'XYZ', 'assetCategory': 'OPT', 'source': 'zufluss_korrektur',
              'pnl_eur': -40.0, 'quantity': '2', 'sold_on': '2024-12-30',
              'premium_year': 2024,
              'multiplier': '100', 'description': 'lang'}
     for from_lot, text in (
-            (False, 'Prämie aus Vorjahr, in 2024 zu versteuern: '
-                    '2 Stück, verkauft am 30.12.2024'),
-            (True, 'Prämie aus Vorjahr, in 2024 zu versteuern: '
-                   '2 Stück, verkauft am 30.12.2024 (laut Closed Lot)')):
+            (False, '2 Stück, verkauft am 30.12.2024'),
+            (True, '2 Stück, verkauft am 30.12.2024 (laut Closed Lot)')):
         html = _direct({'Topf2': [{**prior, 'is_from_closed_lot': from_lot}]})
         cells = dict(_rows(html))['prior']
-        assert cells == [text, '', '-40,00', '-40,00']
+        assert cells == ['Prämie aus Vorjahr', 'in 2024 zu versteuern', text,
+                         '', '-40,00', '-40,00']
+        row, = re.findall(r'<tr class="prior">(.*?)</tr>', html)
+        assert re.findall(r'colspan="(\d+)"', row) == ['2', '2', '6']
         assert not _notes(html)
     html = _direct({'Topf2': [{**prior, 'premium_year': '', 'sold_on': ''}]})
     assert dict(_rows(html))['prior'][0] == 'Prämie aus Vorjahr: lang'

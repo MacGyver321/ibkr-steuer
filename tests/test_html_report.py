@@ -88,7 +88,8 @@ def _direct(rows, base_currency='EUR', **context):
 def _contracts(html):
     """Text je Kontrakt; Zellen durch | getrennt."""
     blocks = re.findall(r'<tbody><tr class="contract">.*?</tbody>', html, re.S)
-    return [re.sub(r'<[^>]+>', '|', block) for block in blocks]
+    return [re.sub(r'<[^>]+>', '|', re.sub('</?a[^>]*>', '', block))
+            for block in blocks]
 
 
 def test_opening_and_closing_stand_together():
@@ -179,8 +180,7 @@ def test_assignment_links_premium_and_shares():
               extra=f'openDateTime="{assigned}" '),
     ]) + '</Trades>')
     contracts = _contracts(html)
-    premium, = [c for c in contracts if 'Prämie aus Andienung' in c]
-    assert '|Andienung|' in premium
+    premium, = [c for c in contracts if '└─ Aktie XYZ|' in c]
     shares, = [c for c in contracts if 'XYZ CORP' in c]
     assert '500,00' in shares, contracts
     assert 'Optionsprämie von 199,00 EUR aus der Andienung herausgerechnet' in shares
@@ -195,7 +195,7 @@ def test_text_from_ibkr_is_escaped_and_nothing_is_loaded():
     html = _html(_body().replace(
         'underlyingSymbol="XYZ"',
         'underlyingSymbol="&lt;script&gt;alert(1)&lt;/script&gt;"'))
-    assert html.count('<script') == 1 and f'<script>{html_report.SCRIPT}<' in html
+    assert html.count('<script') == 1 and f'<script>{html_report.SCRIPT}' in html
     assert '&lt;script&gt;' in html
     assert 'http' not in html.replace('http-equiv', '')
 
@@ -330,7 +330,7 @@ def test_sections_and_currencies_collapse_and_print_open():
         {**row, 'symbol': 'AAA', 'currency': 'USD', 'pnl_eur': 10.0},
         {**row, 'symbol': 'BBB', 'currency': 'EUR', 'pnl_eur': 5.0}]})
     summaries = [re.sub('<[^>]+>', '|', text) for text in re.findall(
-        r'<details class="group" open><summary>(.*?)</summary>', html)]
+        r'<details class="group"[^>]*><summary>(.*?)</summary>', html)]
     assert '|Aktien||15,00 EUR|' in summaries
     first, second = [i for i, text in enumerate(summaries) if 'Währung' in text]
     assert summaries[first] == 'Währung EUR|5,00 EUR|'
@@ -373,4 +373,4 @@ def test_assigned_premium_stays_with_its_currency():
         _option('Trade', '1', 'SELL', 'O', '2025-03-03 10:00:00', -1, 2, 0, 40),
         _option('Trade', '2', 'BUY', 'C', '2025-03-21 16:20:00', 1, 0, 0, 40,
                 notes='A')]) + '</Trades>')
-    assert 'Prämie aus Andienung' in html and 'ohne Angabe' not in html
+    assert '|Andienung|' in _contracts(html)[0] and 'ohne Angabe' not in html

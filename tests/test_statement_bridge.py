@@ -78,7 +78,8 @@ def _export(xmls):
 
 def _bridges(report):
     """Zeilen (Bezeichnung, Betrag) der Überleitung in Lesereihenfolge."""
-    section = report.split('id="ueberleitung"')[1].split('<h2')[0]
+    section = report.split('id="ueberleitung"')[1].split(
+        '<details class="group" id=')[0]
     return re.findall(r'<td>([^<]+)</td><td class="num[^"]*">([^<]+)</td>', section)
 
 
@@ -93,7 +94,7 @@ def test_bridge_leads_from_the_statement_to_the_form():
     assert daily == '100,00'
     assert 'mit dem Wechselkurs des jeweiligen Handelstags' in report['tax_office']
     assert 'steht in der Spalte „Korrektur EUR“' in report['tax_office']
-    assert '>0,8</td>' in report['tax_office']  # Spalte „Wechselkurs“
+    assert '>0,80000</td>' in report['tax_office']  # Spalte „Wechselkurs“
     assert 'umgerechnet mit 0,' not in report['tax_office']
     # Die Schuldtilgung (+4) zählt ohne geänderten Schalter nicht.
     assert dict(rows)['Fremdwährung: abweichend vom Kontoauszug angesetzt'] == '-4,00'

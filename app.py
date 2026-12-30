@@ -4981,7 +4981,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und die Zuordnung von Optionsverkäufen |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
@@ -5068,7 +5068,7 @@ Bei Optionsassignments bündelt IBKR die Prämie in den Aktien-PnL. Das BMF verl
 **Original-Verkauf finden:**
 - Ob eine Ausführung eröffnet oder schließt, liest das Tool aus IBKRs Kennzeichen `openCloseIndicator` (`O` eröffnet, `C` schließt). Ein Rückkauf oder Long-Verkauf zum Einstand bleibt so eine Schließung, auch wenn das Ergebnis 0 ist. Bei `C;O` schließt eine Ausführung die bestehende Position und eröffnet den Rest in Gegenrichtung; als Optionsverkauf zählt nur der eröffnete Teil. Die geschlossene Menge steht in den Closed Lots der Ausführung, ersatzweise ergibt sie sich aus IBKRs `cost` und `fifoPnlRealized`. Ist die Aufteilung nicht belegbar, zählt die Ausführung als reine Schließung und es erscheint ein Prüffall.
 - Vorrangig über IBKRs Kontraktnummer (`conid`), die auch eine Umbenennung oder einen Split der Optionsserie übersteht. Ohne `conid` über `strike`, `expiry`, `putCall`.
-- Es können mehrere Teilfüllungen sein; verbraucht wird nach FIFO, älteste zuerst.
+- Welcher Verkauf angedient wurde, sagt IBKRs Closed Lot der Andienung. Fehlt es oder ist der genannte Verkauf nicht geladen, gilt FIFO in zeitlicher Folge: älteste zuerst, ohne die vorher geschlossenen.
 
 **Prämien-Berechnung:**
 ```
@@ -6146,13 +6146,39 @@ def _correction_rates(lot):
     return rates
 
 
+def _name_used_rates(rows):
+    """Eröffnungen den Kurs mitgeben, mit dem der Tageskurs-Schalter rechnet.
+
+    Er steht auch dann fest, wenn er dem der Schließung gleicht und deshalb
+    keine Korrektur entsteht.
+    """
+    used = {lot['openingTransactionID']: lot['fx_open']
+            for lot in d.get('fx_correction_details', [])
+            if lot.get('openingTransactionID')}
+    return [{**row, 'openings': [
+        {**item, 'used_rate': used.get(item.get('transactionID'))}
+        for item in row['openings']]} if row.get('openings') else row
+        for row in rows]
+
+
+def _name_basis_reductions(rows):
+    """Verkäufen mitgeben, um wie viel IBKR ihren Einstand gesenkt hat."""
+    reductions = defaultdict(float)
+    for lot in audit.get('reduced_cost_bases', []) or []:
+        if lot['closing_transaction_id']:
+            reductions[lot['closing_transaction_id']] += lot['reduction']
+    return [{**row, 'basis_reduction': reductions[row['transactionID']]}
+            if row.get('transactionID') in reductions
+            and row.get('source') == 'trades' else row for row in rows]
+
+
 def _build_export_trade_details():
     """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle).
 
     Ohne Zuflussprinzip fehlen die Korrekturzeilen der Vorjahres-
     Glattstellungen: Ihr Abzug ist dann nicht in final enthalten.
     """
-    trade_details = list(d.get('trade_details', []))
+    trade_details = _name_basis_reductions(d.get('trade_details', []))
     # Tageskurs-Zeilen hängen am ungefilterten Bestand: Auch wenn die einzige
     # Detailzeile eine Zufluss-Korrektur war, bleibt die Kurskorrektur sichtbar.
     has_trade_details = bool(trade_details)
@@ -6183,6 +6209,7 @@ def _build_export_trade_details():
             'source': 'zufluss_korrektur',
         } for det in cross_year_details]
     if has_trade_details and tageskurs_aktiv:
+        trade_details = _name_used_rates(trade_details)
         for lot in d.get('fx_correction_details', []):
             if _is_minor_correction(lot):
                 continue

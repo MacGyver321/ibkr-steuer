@@ -750,6 +750,8 @@ def full_trigger_report():
                 {'symbol': 'HHH', 'from_account': 'U1', 'quantity': 1}],
             'prior_assignments_suspected': [
                 {'account_id': 'U1', 'symbol': 'XYZ', 'side': 'long'}],
+            'reduced_cost_bases': [
+                {'symbol': 'XYZ', 'currency': 'USD', 'reduction': 25.0}],
             'transferred_assignment_sales': [
                 {'symbol': 'JJJ', 'from_account': 'U1', 'quantity': 100,
                  'premium_raw': 200.0, 'currency': 'USD'}],
@@ -797,7 +799,7 @@ NOTICE_REGISTRY = {
     'fx_ledger_computed', 'fx_ledger_opening_estimated', 'fx_ledger_gap',
     'fx_ledger_no_interest',
     'funds_section_missing', 'tageskurs_kaufkurs_ersatz',
-    'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'prior_year_withholding', 'withholding_refund_surplus',
+    'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'reduced_cost_basis', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved', 'interest_withholding',
     'option_transfers', 'option_transfer_source_missing',
     'option_transfer_estimated', 'option_transfer_lot_unmatched',

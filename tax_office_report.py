@@ -10,6 +10,7 @@ import re
 from collections import defaultdict
 from html import unescape
 
+import assignment_history
 import html_report as base
 import statement_bridge
 from calculate_tax_report import derivative_kind, safe_float
@@ -48,13 +49,77 @@ COLUMNS = (  # Überschrift, Breite in Prozent, Zahl
     ('Korrektur EUR', 7, True), ('Ergebnis EUR', 7, True),
 )
 ROUNDING_TOLERANCE = 0.02  # EUR; Zeilen tragen fünf Nachkommastellen.
+FROM_QUANTITY = ' class="from-quantity"'
 LABEL_SPAN = 8  # Spalten vor „Ergebnis“
 MAX_LISTED_RATES = 3  # darüber nennt die Zeile nur die Spanne
 BRIDGE_COLUMNS = (('Posten', False), ('EUR', True),
                   ('Zu finden im Kontoauszug unter', False))
 MONTHS = ('JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT',
           'NOV', 'DEC')
-STYLE = base.STYLE + """
+# Klick auf die Gegenseite einer Andienung: blendet ihren Kontrakt ein. Ohne
+# Skript springt der Link dorthin.
+SCRIPT = """
+document.addEventListener('click', event => {
+  const row = event.target.closest('tr.counterpart');
+  const link = row && row.querySelector('a.other');
+  if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const id = link.getAttribute('href').slice(1);
+  const target = document.getElementById(id);
+  const history = [...document.querySelectorAll('template')].find(
+    item => item.dataset.for.split(' ').includes(id));
+  if (!target && !history) return;
+  event.preventDefault();
+  const dialog = document.createElement('dialog');
+  dialog.innerHTML = '<p><button type="button">Zur Stelle springen</button> '
+    + '<button type="button">Schließen</button></p>';
+  if (history) dialog.append(history.content.cloneNode(true));
+  if (target) dialog.append(contractOf(target));
+  showDialog(dialog, target);
+});
+// Wer einen Bereich an der stehenden Überschrift zuklappt, bleibt bei ihr.
+document.querySelectorAll('details[id] > summary').forEach(summary =>
+  summary.addEventListener('click', () => requestAnimationFrame(() => {
+    const group = summary.parentElement;
+    if (!group.open && group.getBoundingClientRect().top < 0) group.scrollIntoView();
+  })));
+function contractOf(target) {
+  const source = target.closest('table');
+  const table = source.cloneNode(false);
+  source.querySelectorAll(':scope > colgroup, :scope > thead').forEach(
+    part => table.append(part.cloneNode(true)));
+  const contract = target.closest('tbody');
+  table.append(contract.cloneNode(true));
+  // Eine einzelne Option trägt ihre Summe in der Zeile des Basiswerts.
+  const next = contract.nextElementSibling;
+  if (!contract.querySelector('.sum') && next) table.append(next.cloneNode(true));
+  table.querySelectorAll('[id]').forEach(cell => cell.removeAttribute('id'));
+  return table;
+}
+function showDialog(dialog, target) {
+  const old = document.querySelector('dialog');
+  if (old) old.remove();
+  const [jump, close] = dialog.querySelectorAll('button');
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  jump.hidden = !target;
+  jump.addEventListener('click', () => {
+    dialog.close();
+    for (let node = target; node; node = node.parentElement) {
+      if (node.matches('details')) node.open = true;
+    }
+    target.scrollIntoView({ block: 'center' });
+  });
+  // Der Rand um den Inhalt gehört zum Dialog, der Klick daneben auch.
+  dialog.addEventListener('click', e => {
+    const box = dialog.getBoundingClientRect();
+    if (e.target === dialog && (e.clientX < box.left || e.clientX > box.right
+        || e.clientY < box.top || e.clientY > box.bottom)) dialog.close();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+"""
+STYLE = base.STYLE + assignment_history.STYLE + """
 main { max-width:1400px; }
 /* Im schmaleren Fenster kleinere Schrift, damit nichts umbricht. */
 .trades { font-size:clamp(9.5px, calc(1vw - 2.1px), 12px); min-width:1100px; margin-bottom:18px; }
@@ -62,10 +127,24 @@ main { max-width:1400px; }
 .trades .opening td { color:var(--ink); }
 .trades .lot td, .trades .ibkr { color:var(--muted); font-weight:400; }
 /* Der Strich beginnt unter dem Monat der Schließung darüber. */
-.trades .lot td:first-child { padding-left:calc(6px + 4em); }
-.trades .branch td:first-child { padding-left:calc(6px + 1.6em); }
+.trades .lot td:first-child, .trades tr:has(.nr) ~ .counterpart td:first-child {
+  padding-left:calc(6px + 4em); }
+.trades .branch td:first-child, .trades .counterpart td:first-child { padding-left:calc(6px + 1.6em); }
 .trades .branch td:first-child::before { content:"└─ "; color:var(--muted); }
 .trades .branch:has(~ .branch) td:first-child::before { content:"├─ "; }
+.trades .other { color:inherit; text-decoration:none; }
+.trades .counterpart td { white-space:nowrap; }
+.trades .counterpart .label { color:var(--muted); }
+.trades .prior td[colspan="2"] { white-space:nowrap; }
+/* „Stück“ steht rechts in seiner Spalte (5 %); der Text beginnt darunter. */
+.trades tr .from-quantity { padding-left:calc(5% - 6px - 3.15em); }
+@media screen { .trades .other { text-decoration:underline dotted; }
+  .trades tr:has(.other) { cursor:pointer; } }
+dialog { width:min(1400px, 96vw); max-width:none; max-height:86vh; box-sizing:border-box;
+  padding:16px 20px; border:1px solid var(--line); border-radius:8px; }
+dialog::backdrop { background:rgb(0 0 0 / .4); }
+dialog p { max-width:none; text-align:right; margin:0 0 8px; }
+dialog .hint { text-align:left; padding:0 6px; margin:0 0 20px; }
 .trades .nr { display:inline-block; min-width:2.4em; color:var(--muted); }
 .trades td:first-child { white-space:nowrap; }
 .trades th { white-space:normal; font-size:inherit; }
@@ -77,17 +156,27 @@ main { max-width:1400px; }
 .trades tr:has(+ .note) td { border-bottom:0; padding-bottom:0; }
 .trades .note td { color:var(--muted); font-size:11px; padding-top:0; }
 .scroll { overflow-x:auto; }
-/* Die Überschrift bleibt unter dem Menü stehen; --bar ist dessen Höhe plus 22px.
+/* Abschnitt und Spaltenüberschrift bleiben unter dem Menü stehen; --bar ist dessen Höhe plus 22px.
    Im schmaleren Fenster rollt die Tabelle quer, beides zugleich geht nicht. */
 @media screen and (min-width:1210px) { .scroll { overflow:visible; }
-  .scroll thead th { position:sticky; top:calc(var(--bar, 64px) - 23px); z-index:1;
+  summary:has(h2) { position:sticky; top:calc(var(--bar, 64px) - 23px); z-index:1;
+    height:46px; border-radius:0; }
+  .scroll thead th { position:sticky; top:calc(var(--bar, 64px) + 23px); z-index:1;
     background:#fff; box-shadow:inset 0 -1px var(--line); } }
 .gain, .loss { color:inherit; }
 summary h2 { display:inline; border:0; padding:0; margin:0; }
 summary { margin-top:28px; } summary + p { margin-top:12px; }
 details[open] > summary .num { display:none; }
 .trades .sum td { font-weight:700; border-top:1px solid var(--ink); border-bottom:0;
-  padding-bottom:18px; }
+  padding-bottom:34px; }
+/* Kontrakte desselben Basiswerts stehen enger als verschiedene Basiswerte. */
+.trades .near td { padding-bottom:12px; }
+/* Die Summe der Gruppe gehört zum letzten Kontrakt, vor der nächsten Gruppe
+   ist mehr Luft als zwischen ihren Kontrakten. */
+.trades tbody:has(+ tbody:not(.title) > .group) .sum td { padding-bottom:18px; }
+.trades tbody:has(+ .title) .sum td { padding-bottom:56px; }
+.trades tbody:not(.title):has(> .group):has(+ tbody)::after { content:""; display:block;
+  height:40px; }
 details details { margin:0 0 14px; } details details summary { margin-top:12px;
   font-size:14px; background:none; border-bottom:2px solid var(--accent);
   border-radius:0; padding:4px 0; }
@@ -106,7 +195,7 @@ details.kind > summary { font-size:15px; background:var(--soft); border:0;
 @media (max-width:800px) { main { padding:20px 14px; }
   .bar { margin:14px -14px 0; padding:8px 14px; }
   .bar nav { flex-wrap:nowrap; overflow-x:auto; } .bar a { white-space:nowrap; } }
-@media print { .bar, #space { display:none; } body { background:#fff; font-size:10pt; }
+@media print { .bar, #space, dialog { display:none; } body { background:#fff; font-size:10pt; }
   main { max-width:none; padding:0; } .scroll { overflow:visible; }
   h1 { font-size:16pt; } h2 { font-size:12pt; margin:14px 0 6px; padding-bottom:3px;
     break-after:avoid; }
@@ -118,7 +207,11 @@ details.kind > summary { font-size:15px; background:var(--soft); border:0;
   .trades { min-width:0; }
   .trades td, .trades th { font-size:7pt; line-height:1.3; padding:1px 4px; }
   .trades .contract td { padding-top:2px; }
-  .trades .sum td { padding-bottom:5px; } .sum { break-before:avoid; }
+  .trades .sum td { padding-bottom:12px; } .trades .near td { padding-bottom:5px; }
+  .trades tbody:has(+ tbody:not(.title) > .group) .sum td { padding-bottom:5px; }
+  .trades tbody:has(+ .title) .sum td { padding-bottom:20px; }
+  .trades tbody:not(.title):has(> .group):has(+ tbody)::after { height:16px; } .sum { break-before:avoid; }
+  .trades tbody:not(.title):has(> .group) { break-before:avoid; }
   summary { background:none; margin-top:14px; padding:0 0 3px; list-style:none;
     border-bottom:2px solid var(--accent); border-radius:0; }
   summary::-webkit-details-marker { display:none; }
@@ -157,7 +250,7 @@ def _row(css, item, symbol, action, cells, hint, number=''):
     für die Nummer der Eröffnung, leer bei Kontrakten ohne Nummern.
     """
     codes = '; '.join(_codes(item))
-    # „Prämie aus Andienung“ hat keinen Code und darf dessen Spalte mitbenutzen.
+    # Die Prämienzeile einer Andienung hat keinen Code und darf dessen Spalte mitbenutzen.
     is_wide = not codes and item.get('source') in base.CORRECTION_LABELS
     return (
         f'<tr class="{css}">'
@@ -166,27 +259,70 @@ def _row(css, item, symbol, action, cells, hint, number=''):
         + (f'<td colspan="2">{_text(action)}</td>' if is_wide
            else f'<td>{_text(action)}</td><td>{_text(codes)}</td>')
         + ''.join(cells) + '</tr>'
-        + _note(hint, ' counterpart' if css == 'counterpart' else ''))
+        + _note(hint))
 
 
-def _note(text, css=''):
+def _note(text):
     """Hinweis über die ganze Breite, unter der Zeile, zu der er gehört."""
-    return (f'<tr class="note{css}"><td></td><td colspan="{len(COLUMNS) - 1}">'
+    return (f'<tr class="note"><td></td><td colspan="{len(COLUMNS) - 1}">'
             f'{_text(text)}</td></tr>') if text else ''
 
 
-def _counterpart_rows(item):
-    """Die andere Seite einer Andienung oder Ausübung, ohne eigenen Betrag."""
+def _counterpart_rows(item, own_id, branch='└─'):
+    """Die andere Seite einer Andienung oder Ausübung, ohne eigenen Betrag.
+
+    Eingerückt unter ihrem Geschäft; Zeitpunkt und Vorgang stehen schon dort.
+    ``own_id``: Transaktionsnummer dieses Geschäfts, Ziel für den Link der
+    Gegenseite.
+    """
     if not item:
         return []
     is_option = item['assetCategory'] in base.OPTION_CATEGORIES
-    action, hint = base.counterpart_text(
+    name, amounts = base.counterpart_parts(
         item, (statement_name(item) if is_option else '') or item['symbol'])
-    return [_row(
-        'counterpart', item, item['symbol'], action,
-        [_plain(_signed(item['quantity'], item)), '<td></td>',
-         _plain(_number(item['strike'] if is_option else item['tradePrice'], keep=2)),
-         '<td></td>' * 6], hint)]
+    # Der Name der Option nennt Stück und Basispreis; ihre Beträge beginnen
+    # unter „Vorgang“ und „Stück“, fern der Ergebnisspalten.
+    if amounts:
+        span = 2
+        widths = [2, 9] if len(amounts) == 2 else [11]
+        cells = ''.join(
+            f'<td colspan="{width}"{FROM_QUANTITY if width == 9 else ""}>'
+            f'<span class="label">{_text(label)}</span> '
+            f'{_text(amount)}</td>'
+            for width, (label, amount) in zip(widths, amounts))
+    elif is_option:
+        span, cells = len(COLUMNS), ''
+    else:
+        span = 4
+        cells = (_plain(_signed(item['quantity'], item)) + '<td></td>'
+                 + _plain(_number(item['tradePrice'], keep=2)) + '<td></td>' * 6)
+    return [f'<tr class="counterpart"><td colspan="{span}"{_anchor(own_id)}>{branch} '
+            f'<a class="other" href="#g-{_text(item.get("transactionID"))}">'
+            f'{_text(name)}</a></td>{cells}</tr>']
+
+
+def _anchor(transaction_id):
+    return f' id="g-{_text(transaction_id)}"' if transaction_id else ''
+
+
+def _linked(html, known=()):
+    """Lässt nur Links stehen, deren Gegenseite im Bericht vorkommt.
+
+    Angediente Aktien, die noch im Depot liegen, haben keine Zeile. Steht eine
+    Seite mehrfach da, etwa bei Teilverkäufen, gilt die erste. ``known``:
+    Ziele, die nur der Verlauf im Overlay zeigt.
+    """
+    seen = set()
+
+    def first_only(match):
+        is_new = match[1] not in seen
+        seen.add(match[1])
+        return match[0] if is_new else ''
+    html = re.sub(r' id="(g-[^"]*)"', first_only, html)
+    return re.sub(
+        r'<a class="other" href="#(g-[^"]*)">(.*?)</a>',
+        lambda match: match[0] if match[1] in seen or match[1] in known
+        else match[2], html)
 
 
 def _signed(quantity, item):
@@ -243,14 +379,14 @@ def _opening_rows(opening, row, multiplier, number):
         opening = {**opening, 'openClose': 'O'}
     return [_row(
         'opening', opening, row.get('symbol'),
-        'Kauf' if opening['buySell'] == 'BUY' else 'Verkauf',
+        base._action(opening),
         [_plain(_signed(opening['quantity'], opening)), _plain(multiplier),
          _plain(_number(opening['tradePrice'], keep=2)),
          _plain(_number(opening['ibCommission'], 2, keep=2)),
          '<td></td>', _plain(_rate(opening.get('fxRateToBase'), row)),
          '<td></td>' * 3],
         base._opening_hint(opening), number)
-    ] + _counterpart_rows(opening.get('counterpart'))
+    ] + _counterpart_rows(opening.get('counterpart'), opening.get('transactionID'))
 
 
 def _lot_rows(parts, row, numbers):
@@ -301,15 +437,17 @@ def _euro_cells(rows):
         + _amount(total))
 
 
-def _trade_rows(trades, multiplier, corrections):
+def _trade_rows(trades, multiplier, corrections, assignments=()):
     """Eröffnungen und Schließungen eines Kontrakts in zeitlicher Folge.
 
-    ``corrections``: Wechselkurs-Korrekturen je Zeile. Welche Eröffnung zu
+    ``corrections``: Wechselkurs-Korrekturen je Zeile. ``assignments``:
+    Prämienzeilen angedienter Optionen; sie schließen den Verkauf. Welche Eröffnung zu
     welcher Schließung gehört, steht nur bei mehreren Schließungen dabei; sonst
     ist es eindeutig.
     """
-    openings, used = _openings(trades)
-    closings = [row for row in trades if row.get('source') != 'zufluss']
+    openings, used = _openings([*trades, *assignments])
+    closings = [row for row in [*trades, *assignments]
+                if row.get('source') != 'zufluss']
     has_numbers = len(closings) > 1 and bool(openings)
     numbers = {key: number for number, key in enumerate(openings, 1)}
 
@@ -318,13 +456,17 @@ def _trade_rows(trades, multiplier, corrections):
 
     parts = [
         (_order(opening, False), _opening_rows(
-            opening, trades[0], multiplier, label(f'#{numbers[key]}')))
+            opening, (trades or assignments)[0], multiplier, label(f'#{numbers[key]}')))
         for key, opening in openings.items()]
-    for row, lots, changes in zip(trades, used, corrections):
-        parts.append((_order(row, True), _closing_rows(
-            row, multiplier, changes, label())
-            + (_lot_rows(lots, row, numbers) if has_numbers else [])
-            + _counterpart_rows(row.get('counterpart'))))
+    rows = [_closing_rows(row, multiplier, changes, label())
+            for row, changes in zip(trades, corrections)
+            ] + [[_correction_row(row, multiplier, label())] for row in assignments]
+    for row, lots, lines in zip([*trades, *assignments], used, rows):
+        parts.append((_order(row, True), lines
+            + _counterpart_rows(row.get('counterpart'),
+                                row.get('transactionID') or row.get('closingTransactionID'),
+                                '├─' if has_numbers and lots else '└─')
+            + (_lot_rows(lots, row, numbers) if has_numbers else [])))
     parts.sort(key=lambda part: part[0])
     return [line for _, lines in parts for line in lines]
 
@@ -342,33 +484,43 @@ def _correction_rows(rows, trades, multiplier):
         if row['source'] == 'zufluss_korrektur':
             lines.append(_prior_premium_row(prior, row))
             continue
-        quantity = abs(safe_float(row.get('quantity'), 0.0))
-        lines.append(_row(
-            'correction', row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
-            [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
-             '<td></td>' * 4, _euro_cells([row])],
-            row.get('description')))
-        lines += _counterpart_rows(row.get('counterpart'))
+        lines.append(_correction_row(row, multiplier))
+        lines += _counterpart_rows(
+            row.get('counterpart'), row.get('closingTransactionID'))
     if daily_rates:
         lines.append(_daily_rate_row(daily_rates, trades))
     return lines
 
 
+def _correction_row(row, multiplier, number=''):
+    quantity = abs(safe_float(row.get('quantity'), 0.0))
+    return _row(
+        'correction', row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
+        [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
+         '<td></td>' * 4, _euro_cells([row])],
+        row.get('description'), number)
+
+
 def _prior_premium_row(css, row):
-    """Prämie aus dem Vorjahr als Satz; Symbol und Kurse stehen schon darüber."""
+    """Prämie aus dem Vorjahr; Symbol und Kurse stehen schon darüber.
+
+    Die Angaben beginnen wie bei der Gegenseite unter „Vorgang“ und „Stück“.
+    """
     text = base.CORRECTION_LABELS['zufluss_korrektur']
     year, day = row.get('premium_year'), row.get('sold_on')
     from_lot = row.get('is_from_closed_lot')
     if year:
         # Ob sie dort versteuert wurde, ist nicht zu sehen.
-        text += f', in {year} zu versteuern: '
-        text += f"{_number(abs(safe_float(row.get('quantity'), 0.0)))} Stück"
-        text += f', verkauft am {_date(day)}' if day else ''
-        text += ' (laut Closed Lot)' if from_lot else ''
+        details = f"{_number(abs(safe_float(row.get('quantity'), 0.0)))} Stück"
+        details += f', verkauft am {_date(day)}' if day else ''
+        details += ' (laut Closed Lot)' if from_lot else ''
+        cells = (f'<td colspan="2">{_text(text)}</td>'
+                 f'<td colspan="2">in {_text(year)} zu versteuern</td>'
+                 f'<td colspan="6"{FROM_QUANTITY}>{_text(details)}</td>')
     else:
         text += f": {row.get('description') or ''}"
-    return (f'<tr class="{css}"><td colspan="{len(COLUMNS) - 3}">{_text(text)}</td>'
-            f'{_euro_cells([row])}</tr>')
+        cells = f'<td colspan="{len(COLUMNS) - 3}">{_text(text)}</td>'
+    return f'<tr class="{css}">{cells}{_euro_cells([row])}</tr>'
 
 
 def _daily_rate_row(corrections, trades):
@@ -428,6 +580,20 @@ def statement_name(item):
             f"{strike} {item['putCall'][0]}")
 
 
+def _with_used_rates(trades):
+    """Geschäfte, deren Eröffnungen den Kurs zeigen, mit dem gerechnet wird.
+
+    IBKR bucht Andienung und Ausübung oft einen Tag später und nennt dessen
+    Kurs. Bei Konten in anderer Basiswährung bleibt die Spalte leer.
+    """
+    def with_rate(opening):
+        rate = opening.get('used_rate')
+        return {**opening, 'fxRateToBase': rate} if (
+            rate and opening.get('fxRateToBase')) else opening
+    return [{**row, 'openings': [with_rate(item) for item in row['openings']]}
+            if row.get('openings') else row for row in trades]
+
+
 def _corrections_by_trade(trades, corrections):
     """(Wechselkurs-Korrekturen je Geschäft, übrige Korrekturen)."""
     positions = {}
@@ -444,20 +610,33 @@ def _corrections_by_trade(trades, corrections):
     return changes, others
 
 
-def _contract(rows, category_labels):
+def _contract(rows, category_labels, sum_css='sum'):
+    """Ein Wertpapier mit seiner Summe; ``sum_css`` leer: ohne Summe."""
     trades = [r for r in rows if r.get('source') not in base.CORRECTION_LABELS]
     corrections = [r for r in rows if r.get('source') in base.CORRECTION_LABELS]
     named = next((r for r in rows if r.get('strike')), (trades or rows)[0])
     # Nicht jede Zeile kennt ihn, etwa die Prämie aus dem Vorjahr.
-    multiplier = max(safe_float(r.get('multiplier'), 0.0) for r in rows)
+    multiplier = max(safe_float(item.get('multiplier'), 0.0) for r in rows
+                     for item in [r, *(r.get('openings') or [])])
     multiplier = _number(multiplier) if multiplier > 1 else ''
+    if named.get('topf') == 'Topf1':
+        category_labels = {**category_labels, 'STK': ''}  # steht im Abschnitt
     name = statement_name(named) or base._instrument(named, category_labels)
+    trades = _with_used_rates(trades)
     changes, corrections = _corrections_by_trade(trades, corrections)
-    lines = _trade_rows(trades, multiplier, changes)
+    # Hat die Andienung selbst eine Zeile, steht der Verkauf schon bei ihr.
+    known = {r['transactionID'] for r in trades if r.get('transactionID')}
+    assignments = [
+        {**r, 'dateTime': r['closed_at'], 'description': ''}
+        for r in corrections if r.get('closed_at')
+        and r.get('closingTransactionID') not in known]
+    corrections = [r for r in corrections if not r.get('closed_at')
+                   or r.get('closingTransactionID') in known]
+    lines = _trade_rows(trades, multiplier, changes, assignments)
     return (
         f'<tbody><tr class="contract"><td colspan="{len(COLUMNS)}">{_text(name)}'
         '</td></tr>' + ''.join(lines + _correction_rows(corrections, trades, multiplier))
-        + _sum_row('Summe', rows) + '</tbody>')
+        + (_sum_row('Summe', rows, sum_css) if sum_css else '') + '</tbody>')
 
 
 def _sum_row(label, rows, css='sum'):
@@ -509,11 +688,18 @@ def _by_currency(rows):
 
 
 def _group(name, rows, context):
-    """Kontrakte eines Basiswerts; ein einzelner braucht keine eigene Summe."""
+    """Kontrakte eines Basiswerts mit Überschrift und Summe.
+
+    Bei einem einzelnen Optionskontrakt ist das zugleich dessen Summe. Andere
+    einzelne Wertpapiere, etwa Aktien, stehen ohne Gruppe.
+    """
     contracts = base._by_contract(rows, name)
+    is_option = any(row.get('assetCategory') in base.OPTION_CATEGORIES for row in rows)
+    sum_css = 'sum near' if len(contracts) > 1 else '' if is_option else 'sum'
     lines = ''.join(
-        _contract(contract, context['category_labels']) for contract in contracts)
-    if len(contracts) == 1:
+        _contract(contract, context['category_labels'], sum_css)
+        for contract in contracts)
+    if len(contracts) == 1 and not is_option:
         return lines
     return (
         f'<tbody class="title"><tr class="group"><td colspan="{len(COLUMNS)}">'
@@ -1062,9 +1248,11 @@ def build_tax_office_report(context, rows_by_topf):
         rows_by_topf, context['base_currency'])
     year = int(context['tax_year'])
     title = f'Einzelaufstellung der Kapitalerträge {year}'
-    details = ''.join(
+    histories = _histories(rows_by_topf, context)
+    details = _linked(''.join(
         _section(f't{number}', name, rows, context)
-        for number, (name, rows) in enumerate(_sections(context, rows_by_topf)))
+        for number, (name, rows) in enumerate(_sections(context, rows_by_topf))),
+        {target for targets in histories for target in targets})
     parts = (
         '<h2 id="formular">Werte für die Steuererklärung</h2>'
         + base._form_table(context) + _bridge(context)
@@ -1081,7 +1269,20 @@ def build_tax_office_report(context, rows_by_topf):
     return page(
         title, 'Interactive Brokers · ' + ', '.join([*accounts, *periods])
         + f" · erstellt am {context['created_at']}", navigation, parts,
-        provisional)
+        provisional, ''.join(
+            f'<template data-for="{_text(" ".join(targets))}">{table}</template>'
+            for targets, table in histories.items()))
+
+
+def _histories(rows_by_topf, context):
+    """Verlauf je Andienung; Schlüssel sind die Linkziele beider Seiten."""
+    stocks = {row['closingTransactionID']: row['counterpart']['transactionID']
+              for rows in rows_by_topf.values() for row in rows
+              if row.get('source') == 'stillhalter_korrektur'
+              and row.get('counterpart')}
+    return {(f'g-{option}', f'g-{stocks[option]}'): table for option, table
+            in assignment_history.histories(
+                rows_by_topf, context, statement_name).items()}
 
 
 def _collapsible(body):
@@ -1092,12 +1293,15 @@ def _collapsible(body):
         heading, total, content = re.match(
             r'(<h2 .*?</h2>)(<span class="num">[^<]*</span>)?(.*)',
             section, re.S).groups()
-        parts.append(f'<details class="group" open><summary>{heading}{total or ""}'
+        # Das Sprungziel liegt am Bereich: Die Überschrift bleibt beim Rollen
+        # stehen, ein Sprung zu ihr ginge dann ins Leere.
+        anchor, name = re.match(r'<h2( id="[^"]*")(.*)', heading, re.S).groups()
+        parts.append(f'<details class="group"{anchor} open><summary><h2{name}{total or ""}'
                      f'</summary>{content}</details>')
     return ''.join(parts)
 
 
-def page(title, subtitle, navigation, body, provisional=False):
+def page(title, subtitle, navigation, body, provisional=False, overlays=''):
     """Vollständige HTML-Seite im Stil der Aufstellung."""
     button = '<button type="button" id="toggle-all" hidden></button>'
     return (
@@ -1108,4 +1312,4 @@ def page(title, subtitle, navigation, body, provisional=False):
         + ('<p><strong>Vorläufig, noch nicht vollständig.</strong></p>'
            if provisional else '')
         + base.navigation_bar(navigation, button) + _collapsible(body)
-        + f'<div id="space"></div></main><script>{base.SCRIPT}</script></body></html>')
+        + f'<div id="space"></div></main>{overlays}<script>{base.SCRIPT}{SCRIPT}</script></body></html>')

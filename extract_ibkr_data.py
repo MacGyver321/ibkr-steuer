@@ -659,7 +659,8 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'trades.csv': [r for trades, _ in executed for r in trades],
         'closed_lots.csv': [
             r for _, lots in executed[:len(current)] for r in lots],
-        # Kept apart: only the transaction tax of an earlier year reads them.
+        # Kept apart: read only for the transaction tax of an earlier year
+        # and to match option sales with their closes.
         PRIOR_CLOSED_LOTS_CSV: [
             r for _, lots in executed[len(current):] for r in lots],
         'statement_of_funds.csv': section('StmtFunds'),
@@ -685,6 +686,8 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
             'statement_coverage_from': coverage_start(
                 [(e['from_date'], e['to_date']) for e in current]),
             'statement_coverage_to': exports[-1]['to_date'],
+            'history_coverage_from': coverage_start(
+                [(e['from_date'], e['to_date']) for e in exports]),
             # Without the section in any export a split stays invisible.
             'corporate_actions_section': 'present' if all(
                 e['stmt'].find('CorporateActions') is not None

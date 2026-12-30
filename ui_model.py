@@ -37,9 +37,9 @@ from etf_classification import (
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 56  # Vorjahresprämie nennt Jahr und Tag ihres Verkaufs.
+SCHEMA_VERSION = 61  # Gegenseite nennt Zeitpunkt und Gebühr.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 41  # Vorjahresprämie „in … zu versteuern“.
+VIEW_SCHEMA_VERSION = 52  # Auch einzelne Optionen mit Summe des Basiswerts.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -1600,6 +1600,29 @@ def collect_notices(report, context=None):
             'prior_assignment_suspected', 'prueffall', 'normal',
             'Aktien vermutlich aus einer früheren Andienung', body,
             'prueffaelle', len(suspected), suspected,
+        ))
+
+    reduced = audit.get('reduced_cost_bases', []) or []
+    if reduced:
+        totals = {}
+        for lot in reduced:
+            key = lot.get('symbol') or lot.get('isin') or '?', lot['currency']
+            totals[key] = totals.get(key, 0.0) + lot['reduction']
+        amounts = ", ".join(
+            f"{symbol} um {calculate_tax_report.fmt_de(amount)} {currency}"
+            for (symbol, currency), amount in sorted(totals.items()))
+        notices.append(_notice(
+            'reduced_cost_basis', 'prueffall', 'normal',
+            'Einstand niedriger als der bezahlte Kaufpreis',
+            f"IBKR hat den Einstand verkaufter Positionen gesenkt: {amounts}. "
+            "Meist wurde dann eine Dividende nachträglich als "
+            "Kapitalrückzahlung eingestuft. Der Verkaufsgewinn ist um diesen "
+            "Betrag höher. Wurde die Zahlung schon als Dividende versteuert, "
+            "auch in einem Vorjahr, zählt sie doppelt. Der Rechner ändert "
+            "nichts. Zu prüfen: ob die Ausschüttungen seit dem Kauf als "
+            "Dividende erklärt wurden und ob die Kapitalrückzahlung "
+            "steuerlich anerkannt wird.",
+            'prueffaelle', len(reduced), reduced,
         ))
 
     # Flex Query ohne CorporateActions: Ein Aktiensplit zwischen Andienung

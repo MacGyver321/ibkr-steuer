@@ -23,7 +23,7 @@ SUMMARY_ACTIONS = {
     'tbill_maturity': 'Rückzahlung',
 }
 CORRECTION_LABELS = {
-    'stillhalter_korrektur': 'Prämie aus Andienung',
+    'stillhalter_korrektur': 'Andienung',
     'zufluss_korrektur': 'Prämie aus Vorjahr',
     'tageskurs_korrektur': 'Wechselkurs-Korrektur',
     'cross_year_put_korrektur': 'Korrektur Vorjahres-Andienung',
@@ -194,8 +194,9 @@ def _action(row):
                 else 'Teils übertragene Position'
                 if row.get('is_partly_transferred')
                 else 'Position offen')
+    # Kauf oder Verkauf zeigt auch dann das Vorzeichen der Stückzahl.
     reason = _close_reason(row)
-    if row.get('assetCategory') in OPTION_CATEGORIES and reason:
+    if reason:
         return reason
     return 'Kauf' if row.get('buySell') == 'BUY' else 'Verkauf'
 
@@ -210,9 +211,6 @@ def _hint(row):
             row.get('description'),
             f"{fmt_de(premium)} {row.get('currency') or ''}".strip()
             if premium else ''))))
-    reason = _close_reason(row)
-    if reason and row.get('assetCategory') not in OPTION_CATEGORIES:
-        hints.append(f'Lieferung aus {reason}')
     if row.get('stillhalter_adjusted'):
         premium = (booked_result(row) - safe_float(row.get('fifoPnlRealized'), 0.0)
                    - safe_float(row.get('invstg_basis_adjustment_raw'), 0.0))
@@ -224,6 +222,12 @@ def _hint(row):
     if row.get('transfer_adjusted'):
         hints.append('Prämie des übertragenen Shorts beim abgebenden Konto '
                      'zugeflossen')
+    reduction = row.get('basis_reduction') or 0.0
+    if reduction:
+        hints.append(f"IBKR hat den Einstand um {fmt_de(reduction)} "
+                     f"{row.get('currency') or ''} gesenkt, vermutlich wegen "
+                     'einer Kapitalrückzahlung. Wurde die Zahlung schon als '
+                     'Dividende versteuert, zählt sie doppelt')
     tax = safe_float(row.get('transaction_tax_eur'), 0.0)
     if abs(tax) >= 0.005:
         hints.append(f'enthält {fmt_de(tax)} EUR nachträgliche Steuer oder '
@@ -245,7 +249,8 @@ def _opening_hint(opening):
 
 def _rate(value, row):
     """Wechselkurs, leer bei Geschäften in Euro und ohne Beleg."""
-    return _number(value, 5) if value and row.get('currency') != 'EUR' else ''
+    return (_number(value, 5, keep=5)
+            if value and row.get('currency') != 'EUR' else '')
 
 
 def _commission(row):
@@ -257,16 +262,22 @@ def _commission(row):
     return row.get('commission_booked', row.get('ibCommission'))
 
 
-def counterpart_text(item, name):
-    """(Vorgang, Hinweis) der Gegenseite einer Andienung oder Ausübung."""
-    reason = 'Andienung' if item['reason'] == 'A' else 'Ausübung'
-    if item['assetCategory'] in OPTION_CATEGORIES:
-        premium = item['premium']
-        return reason, name + (
-            f', Prämie {_number(premium, keep=2)} je Stück'
-            if premium is not None else '')
-    # Kauf oder Verkauf zeigt das Vorzeichen der Stückzahl.
-    return reason, ''
+def counterpart_parts(item, name):
+    """Gegenseite einer Andienung oder Ausübung: (Name, [(Angabe, Betrag)]).
+
+    Nur Optionen tragen Beträge: die Prämie und ihren Steuerwert.
+    """
+    if item['assetCategory'] not in OPTION_CATEGORIES:
+        return f"{'Fonds' if item.get('subCategory') == 'ETF' else 'Aktie'} {name}", []
+    premium, taxed = item['premium'], item.get('premium_eur')
+    if item.get('quantity', 1) != 1:
+        name += f", {_number(item['quantity'])} Stück"
+    if premium is None:
+        return f'Option {name}', []
+    amounts = [('Prämie', f"{fmt_de(premium)} {item.get('currency') or ''}".strip())]
+    if taxed is not None and item.get('currency') != 'EUR':
+        amounts.append(('steuerlich', f'{fmt_de(taxed)} EUR'))
+    return f'Option {name}', amounts
 
 
 def _by_contract(rows, name):

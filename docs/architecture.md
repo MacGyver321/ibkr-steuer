@@ -18,7 +18,7 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 ## Report for the tax office (`tax_office_report.py`, `statement_bridge.py`, `currency_report.py`)
 
-`statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row without a category) and line 19 less line 24. It only reads values that `calculate_tax` and `build_final_values` already produced. Whatever no item explains is shown as „Übrige Unterschiede“ and reported on the export page; a new tax adjustment therefore needs its own item. `tax_office_report.py` renders the bridge, the bookings (`cash_bookings`) and the trades by type, currency and instrument like the statement; `currency_report.py` is a separate page with the rows behind the currency result (`currency_bookings`, only if IBKR's own rows are used). Regression: `tests/test_statement_bridge.py`, `tests/test_tax_office_report.py`.
+`statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row without a category) and line 19 less line 24. It only reads values that `calculate_tax` and `build_final_values` already produced. Whatever no item explains is shown as „Übrige Unterschiede“ and reported on the export page; a new tax adjustment therefore needs its own item. `tax_office_report.py` renders the bridge, the bookings (`cash_bookings`) and the trades by type, currency and instrument like the statement; `assignment_history.py` adds the history of an assignment (option sold, delivery, stock sold) to the overlay; it only shows steps that add up to the reported result, otherwise the history is left out. `currency_report.py` is a separate page with the rows behind the currency result (`currency_bookings`, only if IBKR's own rows are used). Regression: `tests/test_statement_bridge.py`, `tests/test_tax_office_report.py`.
 
 ## Year-to-date preview (`tax_preview.py`)
 
@@ -76,6 +76,8 @@ Used by the Zufluss FIFO, the missing-history warning and `_get_open_option_sell
 
 The Tageskurs correction skips option lots with result 0 only when the closing execution is not an exchange trade, so a break-even buyback keeps its rate difference. Covered by `tests/test_option_open_close_indicator.py`.
 
+Which sale a buyback, expiry or assignment closes comes from its CLOSED_LOTs (`_annotate_lot_openings`: `closingTransactionID` and `transactionID` of the opening, also from prior-year exports). Without lots, or if the named sale is not loaded, the Zufluss FIFO goes by time. `_get_open_option_sells` reserves the matched sales for their assignment, so a later close cannot take them. Covered by `tests/test_assignment_sale_matching.py`.
+
 ### Assigned futures options
 
 Assigned futures options (FOP/FSFOP) never touch the stock path. `_collect_future_assignment_adjustments` (module-level helpers around `_FutureAssignmentContext`) resolves the exact chain option sale → FUT delivery BookTrade → CLOSED_LOT → close by timestamp, conid, quantity, multiplier and strike.
@@ -119,6 +121,10 @@ A proven lot whose basis does not show the premium becomes a review item (`still
 A put assignment can close an existing short stock position. IBKR then books the buyback at strike minus net premium, so the premium sits in the cover result and in Topf 2. `_put_cover_premiums` proves it from IBKR's booking: the lot's `closingTransactionID` names the stock BUY of the assignment (BookTrade, price = strike, same timestamp as the option row), and that price minus the buyback price implied by the lot (`-cost - fifoPnlRealized`) is the premium. The covering row loses the premium, its cost (the short's proceeds) stays (BMF 14.05.2025, Rn. 33 and 196).
 
 Only shares with a proven option sale are corrected; without it the premium is not in Topf 2 and must stay in the cover result (`stillhalter_unmatched` when no sale is found at all; a partly missing sale stays without a notice). These lots are claimed before `_put_assignment_closed_lot_matches`, which matches the delivered shares and, without transaction IDs, only shorts opened on the assignment day. A call assignment claims its short lots on a side of its own, because the same lot can carry both premiums. Covered by `tests/test_put_assignment_covers_short.py`.
+
+### Cost basis lowered by IBKR
+
+IBKR sometimes reclassifies a dividend as return of capital after the fact: it lowers the cost basis of the lot but leaves the dividend booked (Issue #58). `_reduced_cost_bases` compares every stock lot sold in the tax year with the cost of its purchase (same `transactionID`) and lists a lower basis in `audit['reduced_cost_bases']`, shown as review notice `reduced_cost_basis`. Nothing is corrected. The purchase must be loaded as a plain opening exchange trade of the same account and conid. Left out are assigned shares, lots with a corporate action between purchase and sale (dividend rights excepted) and purchases before the gapless coverage of the uploaded exports with CorporateActions (`history_coverage_from`), because an unseen split would look like a lowered basis. Regression: `tests/test_reduced_cost_basis.py`.
 
 ### Tageskurs correction
 
@@ -184,7 +190,7 @@ TTAX transaction taxes are the one review-class code with an automated path (`_c
 
 For "Daily Trade Charge" rows the amount is distributed pro rata by trade value across the purchase fills of the day (never across sales); other TTAX texts still need a homogeneous group or a single fill confirmed by the quantity; sale-side tax reduces the closing trade, purchase-side tax is carried through CLOSED_LOTs (lot `transactionID` points at the opening fill; several closing fills in the same second share a lot by quantity).
 
-A purchase tax booked in an earlier year (`prior_transaction_taxes.csv`) reduces the result of the tax year by the share of the lots sold in it; the purchase year must be among the loaded exports. Lots sold in earlier years are kept apart in `prior_closed_lots.csv` and are read only here, so that shares sold before do not count again when a lot does not prove which purchase of the same second it closes. A booking that cannot be assigned becomes a review item if the security is sold in the tax year or one of its lots names the taxed purchase. Covered by `tests/test_prior_year_transaction_tax.py`.
+A purchase tax booked in an earlier year (`prior_transaction_taxes.csv`) reduces the result of the tax year by the share of the lots sold in it; the purchase year must be among the loaded exports. Lots sold in earlier years are kept apart in `prior_closed_lots.csv` and are read only here and for matching option sales (`_annotate_lot_openings`), so that shares sold before do not count again when a lot does not prove which purchase of the same second it closes. A booking that cannot be assigned becomes a review item if the security is sold in the tax year or one of its lots names the taxed purchase. Covered by `tests/test_prior_year_transaction_tax.py`.
 
 An event is applied completely or not at all; anything unconfirmed stays a review item with a reason code, and the reasons are shown to the user (notice, Rechenwege table, TXT). Both the per-trade form (Italian derivative tax) and the daily aggregate were checked against real exports.
 
