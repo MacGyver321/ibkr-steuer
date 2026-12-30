@@ -36,6 +36,7 @@ import calculate_tax_report
 import tax_preview
 import tax_office_report
 import currency_report
+import line_bridge
 import statement_bridge
 import ui_model
 from etf_classification import (
@@ -1714,10 +1715,13 @@ if not _dataset_files:
             )
             st.info(
                 "Testfassung von MacGyver321, nicht das Original. Neu sind die "
-                "Aufstellung für das Finanzamt und die Seite der Währungsbewegungen "
-                "unter Export. Zum Ausprobieren gibt es eine [Beispieldatei mit "
-                "erfundenen Daten](https://github.com/MacGyver321/ibkr-steuer/blob/"
-                "testfassung/beispiel/muster_2025.xml). Das Original: "
+                "Aufstellung für das Finanzamt, die Seite der Währungsbewegungen und "
+                "die Überleitung je Formularzeile unter Export. Zum Ausprobieren "
+                "gibt es Beispieldateien mit erfundenen Daten: [2025]"
+                "(https://github.com/MacGyver321/ibkr-steuer/blob/testfassung/"
+                "beispiel/muster_2025.xml) und [2024 mit dem damaligen Formular]"
+                "(https://github.com/MacGyver321/ibkr-steuer/blob/testfassung/"
+                "beispiel/muster_2024.xml). Das Original: "
                 "[konvexinvestment.github.io/ibkr-steuer]"
                 "(https://konvexinvestment.github.io/ibkr-steuer/)."
             )
@@ -4981,7 +4985,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und die Zuordnung von Optionsverkäufen |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und als Beleg, welcher Optionsverkauf geschlossen wurde |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
@@ -5067,8 +5071,8 @@ Bei Optionsassignments bündelt IBKR die Prämie in den Aktien-PnL. Das BMF verl
 
 **Original-Verkauf finden:**
 - Ob eine Ausführung eröffnet oder schließt, liest das Tool aus IBKRs Kennzeichen `openCloseIndicator` (`O` eröffnet, `C` schließt). Ein Rückkauf oder Long-Verkauf zum Einstand bleibt so eine Schließung, auch wenn das Ergebnis 0 ist. Bei `C;O` schließt eine Ausführung die bestehende Position und eröffnet den Rest in Gegenrichtung; als Optionsverkauf zählt nur der eröffnete Teil. Die geschlossene Menge steht in den Closed Lots der Ausführung, ersatzweise ergibt sie sich aus IBKRs `cost` und `fifoPnlRealized`. Ist die Aufteilung nicht belegbar, zählt die Ausführung als reine Schließung und es erscheint ein Prüffall.
-- Vorrangig über IBKRs Kontraktnummer (`conid`), die auch eine Umbenennung oder einen Split der Optionsserie übersteht. Ohne `conid` über `strike`, `expiry`, `putCall`.
-- Welcher Verkauf angedient wurde, sagt IBKRs Closed Lot der Andienung. Fehlt es oder ist der genannte Verkauf nicht geladen, gilt FIFO in zeitlicher Folge: älteste zuerst, ohne die vorher geschlossenen.
+- Zugeordnet wird über IBKRs Kontraktnummer (`conid`), die auch eine Umbenennung oder einen Split der Optionsserie übersteht.
+- Welcher Verkauf ausgebucht wird, steht im Closed Lot der Schließung. Fehlt dieser Beleg, gilt der älteste offene Verkauf. Es können mehrere Teilfüllungen sein.
 
 **Prämien-Berechnung:**
 ```
@@ -5082,11 +5086,11 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 - `stocks_gain -= Prämie` (aus Topf 1 entfernen)
 - `options_gain += Prämie` (in Topf 2 als §20 Abs. 1 Nr. 11)
 
-**Put-Andienung gegen einen offenen Aktien-Short:** Deckt eine Put-Andienung einen Short, bucht IBKR den Rückkauf zu Strike minus Prämie. Das Tool rechnet die Prämie aus dem Ergebnis der Eindeckung heraus, sodass zum Strike zurückgekauft wird (BMF Rn. 33, für die Eindeckung eines Leerverkaufs Rn. 196). Den Betrag liest es aus dem geschlossenen Lot ab, das über die Transaktionsnummer auf die Andienung verweist. Ist der Optionsverkauf weder als Trade noch über ein geschlossenes Options-Lot belegt, bleibt die Prämie im Ergebnis der Eindeckung, weil sie dann in Topf 2 fehlt; fehlt er ganz, erscheint dazu ein Prüffall.
+**Put-Andienung gegen einen offenen Aktien-Short:** Deckt eine Put-Andienung einen Short, bucht IBKR den Rückkauf zu Strike minus Prämie. Das Tool rechnet die Prämie aus dem Ergebnis der Eindeckung heraus, sodass zum Strike zurückgekauft wird (BMF Rn. 33, für die Eindeckung eines Leerverkaufs Rn. 196). Den Betrag liest es aus dem geschlossenen Lot ab, das über die Transaktionsnummer auf die Andienung verweist. Ist der Optionsverkauf weder als Trade noch über ein geschlossenes Options-Lot belegt, bleibt die Prämie im Ergebnis der Eindeckung, weil sie dann in Topf 2 fehlt; dazu erscheint ein Prüffall, auch wenn der Verkauf nur für einen Teil der Kontrakte fehlt.
 
 **Future-Optionen (FOP/FSFOP):** Die Gegenkorrektur läuft nicht über Aktien-Lots, sondern über den gelieferten Future: FUT-BookTrade mit identischem Zeitstempel, `conid`, Menge und Multiplikator, Lieferpreis = Strike. Beim späteren Close wird das CLOSED_LOT gegen die Strike-Basis geprüft; nur bei exakter Übereinstimmung (Toleranz 0,05 in Kontraktwährung) wird der Future-PnL um die Netto-Prämie bereinigt und die Kostenbasis auf Strike plus Andienungsgebühr gesetzt. Jede Abweichung wird als Prüffall gemeldet, nicht korrigiert.
 
-**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Der Original-SELL kommt aus den Vorjahres-XMLs (beim Start oder über "Daten ändern" in der Sidebar hochladen). Fehlt er dort, belegt ihn die Closed-Lot-Zeile der Schließung: Sie nennt Eröffnungstag, Menge und Nettoprämie. Das gilt für Andienung, Rückkauf und Verfall. Nur der Wechselkurs des Verkaufstags kann dann fehlen; angesetzt wird der Tageskurs des Exports, für USD ersatzweise der EZB-Referenzkurs, sonst der zeitlich nächste verfügbare Kurs. Die Tageskurs-Korrektur rechnet mit demselben Kurs, sodass er sich in Zeile 19 aufhebt, solange Tageskurs-Methode und Zuflussprinzip eingeschaltet sind. Ein Prüffall nennt Anzahl und Summe dieser Prämien, weil das Tool nicht prüfen kann, ob sie in der Erklärung des Verkaufsjahres stehen. Belegt weder ein XML noch ein Closed Lot den Original-Verkauf einer Andienung im Steuerjahr, erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Jahr des Optionsverkaufs nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Positionen.
+**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Der Original-SELL kommt aus den Vorjahres-XMLs (beim Start oder über "Daten ändern" in der Sidebar hochladen). Fehlt er dort, belegt ihn die Closed-Lot-Zeile der Schließung: Sie nennt Eröffnungstag, Menge und Nettoprämie. Das gilt für Andienung, Rückkauf und Verfall. Nur der Wechselkurs des Verkaufstags kann dann fehlen; angesetzt wird der Tageskurs des Exports, für USD ersatzweise der EZB-Referenzkurs, sonst der zeitlich nächste verfügbare Kurs. Die Tageskurs-Korrektur rechnet mit demselben Kurs, sodass er sich in Zeile 19 aufhebt, solange Tageskurs-Methode und Zuflussprinzip eingeschaltet sind. Ein Prüffall nennt Anzahl und Summe dieser Prämien, weil das Tool nicht prüfen kann, ob sie in der Erklärung des Verkaufsjahres stehen. Ist der Original-Verkauf einer Andienung im Steuerjahr ganz oder teilweise weder durch ein XML noch durch ein Closed Lot belegt, erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die fehlende Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung ganz oder teilweise, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Jahr des Optionsverkaufs nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Positionen.
 
 **Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Dasselbe gilt für Aktien und Fondsanteile, die im abgebenden Konto aus einer Put-Andienung stammen, übertragen und dann im empfangenden Konto verkauft wurden: Ihre fortgeführte Kostenbasis ist um die Prämie gemindert, die beim abgebenden Konto als Stillhalterprämie zählt, und das Veräußerungsergebnis enthält sie noch einmal. Der Prüffall nennt die Prämie (Strike minus Kostenbasis), soweit sie sich eindeutig bestimmen lässt; erkannt wird das nur, wenn der Export des abgebenden Kontos mit der Andienung hochgeladen ist. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
 
@@ -6375,6 +6379,8 @@ def _build_exports():
         'tax_office': tax_office_report.build_tax_office_report(
             html_context, html_rows),
         'currency': currency_report.build_currency_report(html_context),
+        'lines': line_bridge.build_line_report(html_context),
+        'unexplained_lines': line_bridge.unexplained(html_context['statements']),
         # Konten, deren Abweichung vom Kontoauszug nicht ganz erklärt ist.
         'unexplained': [
             (item['account_id'], bridge['rest'])
@@ -6544,6 +6550,31 @@ def render_export():
         st.warning(
             f"Offene Prüffälle: {open_reviews}. Die Aufstellung nennt sie "
             "nicht. Vor dem Einreichen klären.")
+    if exports['lines']:
+        section_title("Überleitung je Formularzeile")
+        _open_in_browser_button(
+            ('Vorläufige Überleitung je Formularzeile im Browser öffnen'
+             if provisional
+             else 'Überleitung je Formularzeile im Browser öffnen'),
+            exports['lines'])
+        st.download_button(
+            label='Überleitung je Formularzeile als HTML herunterladen',
+            data=exports['lines'],
+            file_name=filename + '_formularzeilen.html',
+            mime="text/html",
+            use_container_width=True,
+        )
+        st.caption(
+            "Für jede Zeile der Anlage KAP von Zeile 19 an: von den Gewinnen und "
+            "Verlusten im Kontoauszug Posten für Posten zum Betrag im Formular."
+        )
+        for account, lines in exports['unexplained_lines']:
+            amounts = ', '.join(
+                f'Zeile {line}: {fmt_de(rest)} EUR' for line, rest in lines)
+            st.warning(
+                f"Konto {account}: Beträge ohne Posten in der Überleitung "
+                f"({amounts}). Sie stehen dort als „Übrige Unterschiede“. Bitte "
+                "vor der Abgabe klären.")
 
 
 # ── Dispatch: genau ein aktiver Renderer ─────────────────────────────────────

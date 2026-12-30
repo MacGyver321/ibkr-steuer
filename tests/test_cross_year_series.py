@@ -3,8 +3,8 @@
 Cross-Year-Same-Series-FIFO-Konflikt: Wenn dieselbe Option-Series sowohl im
 Vorjahr als auch im Steuerjahr angedient wurde, hat der Same-Year-Block frueher
 faelschlich die aeltesten Sells konsumiert (die im Vorjahres-Lauf bereits
-versteuert waren). Pre-consume im _current_year_series_state-Build verschiebt
-den FIFO-Startpunkt auf die juengeren Sells.
+versteuert waren). Die gemeinsame Zuordnung aller Andienungen
+(_collect_assignment_fifo_matches) gibt der frueheren Andienung ihre Sells zuerst.
 
 Mixed-Year-Konsum: Wenn eine Steuerjahr-Andienung Sells aus mehreren Jahren
 konsumiert, muss nur der Vorjahresanteil als cross-year gelten.
@@ -21,9 +21,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from calculate_tax_report import (
     _build_stillhalter_details_for_assignment,
     _claim_long_put_exercise_short_shares,
-    _consume_open_sells_fifo,
+    _collect_assignment_fifo_matches,
+    _consume_assignment_fifo_matches,
     _correction_matches_row,
-    _get_open_option_sells,
     _long_put_exercise_short_openings,
     calculate_tax,
 )
@@ -203,11 +203,9 @@ def test_mixed_year_assignment_splits_cross_year_premium():
         make_assignment("2024-04-15", 7),
     ]
     assignment = trades[-1]
-    state = _get_open_option_sells(
-        trades, "OPT", "100", "2024-12-20", "P", 7, underlying="TEST"
-    )
-    premium_raw, commission_raw, _fx, premium_eur, sells_consumed, consumed = _consume_open_sells_fifo(
-        state, a_qty=7, mult=100, base_currency="EUR"
+    matches = _collect_assignment_fifo_matches(trades, 2024)[id(assignment)]
+    premium_raw, commission_raw, _fx, premium_eur, sells_consumed, consumed = _consume_assignment_fifo_matches(
+        matches, 100, base_currency="EUR"
     )
     assert consumed == 7
 

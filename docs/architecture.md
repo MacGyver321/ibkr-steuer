@@ -16,9 +16,9 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 `ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`: six components, every form line derived from them), manual fund confirmations, and the notice system. `confirm_funds` applies a confirmation to each account's report before the merge, as if the catalog had known the fund, because creditable fund withholding tax is capped per account; everything after it reads one consistent report. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
 
-## Report for the tax office (`tax_office_report.py`, `statement_bridge.py`, `currency_report.py`)
+## Report for the tax office (`tax_office_report.py`, `statement_bridge.py`, `line_bridge.py`, `currency_report.py`)
 
-`statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row without a category) and line 19 less line 24. It only reads values that `calculate_tax` and `build_final_values` already produced. Whatever no item explains is shown as „Übrige Unterschiede“ and reported on the export page; a new tax adjustment therefore needs its own item. `tax_office_report.py` renders the bridge, the bookings (`cash_bookings`) and the trades by type, currency and instrument like the statement; `assignment_history.py` adds the history of an assignment (option sold, delivery, stock sold) to the overlay; it only shows steps that add up to the reported result, otherwise the history is left out. `currency_report.py` is a separate page with the rows behind the currency result (`currency_bookings`, only if IBKR's own rows are used). Regression: `tests/test_statement_bridge.py`, `tests/test_tax_office_report.py`.
+`statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row without a category) and line 19 less line 24. It only reads values that `calculate_tax` and `build_final_values` already produced. Whatever no item explains is shown as „Übrige Unterschiede“ and reported on the export page; a new tax adjustment therefore needs its own item. `tax_office_report.py` renders the bridge, the bookings (`cash_bookings`) and the trades by type, currency and instrument like the statement; `assignment_history.py` adds the history of an assignment (option sold, delivery, stock sold) to the overlay; it only shows steps that add up to the reported result, otherwise the history is left out. `currency_report.py` is a separate page with the rows behind the currency result (`currency_bookings`, only if IBKR's own rows are used). `line_bridge.py` is a separate page with the same way for every form line from 19 to 24: it starts from the gains and losses per category in `statement_summary` and applies each correction row by row, because a correction can turn a gain into a loss. A new tax adjustment needs an item there, too. Regression: `tests/test_statement_bridge.py`, `tests/test_line_bridge.py`, `tests/test_tax_office_report.py`.
 
 ## Year-to-date preview (`tax_preview.py`)
 
@@ -72,11 +72,9 @@ A `C;O` execution whose split cannot be established counts as a full close, and 
 
 Opening and closing rows of a series are linked by account and IBKR's option `conid` (`_option_match_identity`), which stays the same when a corporate action renames the series (MMM to MMM1) or changes its strike and contract count.
 
-Used by the Zufluss FIFO, the missing-history warning and `_get_open_option_sells` (opening sales only); BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
+Used by the Zufluss FIFO, the missing-history warning and the assignment matching (`_collect_assignment_fifo_matches`). The matching takes the sale named by the CLOSED_LOT of the closing (`_documented_openers`) and falls back to chronological order; covered by `tests/test_assignment_opening_sale.py`; BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
 
 The Tageskurs correction skips option lots with result 0 only when the closing execution is not an exchange trade, so a break-even buyback keeps its rate difference. Covered by `tests/test_option_open_close_indicator.py`.
-
-Which sale a buyback, expiry or assignment closes comes from its CLOSED_LOTs (`_annotate_lot_openings`: `closingTransactionID` and `transactionID` of the opening, also from prior-year exports). Without lots, or if the named sale is not loaded, the Zufluss FIFO goes by time. `_get_open_option_sells` reserves the matched sales for their assignment, so a later close cannot take them. Covered by `tests/test_assignment_sale_matching.py`.
 
 ### Assigned futures options
 
@@ -98,7 +96,7 @@ Review notices cover a delivering account missing from the computation, long tra
 
 Shares that another uploaded account received through a put assignment and that were sold here after a transfer carry a cost basis reduced by the premium; the app passes the put assignments of all other uploaded statements to each account (`extract_put_assignment_purchases`, `other_put_assignments` of `extract`), `_transferred_assignment_sales` matches them to the closed lots by the purchase's `transactionID`, which a lot keeps through a transfer and a split, and the critical review notice `transferred_assigned_stock` names the premium (strike minus carried basis) where it is unambiguous. The result itself is not corrected, and the CLI has no such cross-account data.
 
-Both accounts are assumed to belong to the same taxpayer; partial transfers within a series are matched in FIFO order, not by lot identity. Covered by `tests/test_option_transfers.py`.
+Both accounts are assumed to belong to the same taxpayer; an outgoing partial transfer carries no lot identity and takes sales in chronological order, except quantities that a CLOSED_LOT assigns to a later closing. Covered by `tests/test_option_transfers.py`.
 
 ### Shorts opened in a prior year without that year's XML
 
@@ -120,7 +118,7 @@ A proven lot whose basis does not show the premium becomes a review item (`still
 
 A put assignment can close an existing short stock position. IBKR then books the buyback at strike minus net premium, so the premium sits in the cover result and in Topf 2. `_put_cover_premiums` proves it from IBKR's booking: the lot's `closingTransactionID` names the stock BUY of the assignment (BookTrade, price = strike, same timestamp as the option row), and that price minus the buyback price implied by the lot (`-cost - fifoPnlRealized`) is the premium. The covering row loses the premium, its cost (the short's proceeds) stays (BMF 14.05.2025, Rn. 33 and 196).
 
-Only shares with a proven option sale are corrected; without it the premium is not in Topf 2 and must stay in the cover result (`stillhalter_unmatched` when no sale is found at all; a partly missing sale stays without a notice). These lots are claimed before `_put_assignment_closed_lot_matches`, which matches the delivered shares and, without transaction IDs, only shorts opened on the assignment day. A call assignment claims its short lots on a side of its own, because the same lot can carry both premiums. Covered by `tests/test_put_assignment_covers_short.py`.
+Only shares with a proven option sale are corrected; without it the premium is not in Topf 2 and must stay in the cover result (`stillhalter_unmatched` for the contracts without a loaded sale). These lots are claimed before `_put_assignment_closed_lot_matches`, which matches the delivered shares and, without transaction IDs, only shorts opened on the assignment day. A call assignment claims its short lots on a side of its own, because the same lot can carry both premiums. Covered by `tests/test_put_assignment_covers_short.py`.
 
 ### Cost basis lowered by IBKR
 
@@ -190,7 +188,7 @@ TTAX transaction taxes are the one review-class code with an automated path (`_c
 
 For "Daily Trade Charge" rows the amount is distributed pro rata by trade value across the purchase fills of the day (never across sales); other TTAX texts still need a homogeneous group or a single fill confirmed by the quantity; sale-side tax reduces the closing trade, purchase-side tax is carried through CLOSED_LOTs (lot `transactionID` points at the opening fill; several closing fills in the same second share a lot by quantity).
 
-A purchase tax booked in an earlier year (`prior_transaction_taxes.csv`) reduces the result of the tax year by the share of the lots sold in it; the purchase year must be among the loaded exports. Lots sold in earlier years are kept apart in `prior_closed_lots.csv` and are read only here and for matching option sales (`_annotate_lot_openings`), so that shares sold before do not count again when a lot does not prove which purchase of the same second it closes. A booking that cannot be assigned becomes a review item if the security is sold in the tax year or one of its lots names the taxed purchase. Covered by `tests/test_prior_year_transaction_tax.py`.
+A purchase tax booked in an earlier year (`prior_transaction_taxes.csv`) reduces the result of the tax year by the share of the lots sold in it; the purchase year must be among the loaded exports. Lots sold in earlier years are kept apart in `prior_closed_lots.csv`, which otherwise only proves which option sale a closing used up, so that shares sold before do not count again when a lot does not prove which purchase of the same second it closes. A booking that cannot be assigned becomes a review item if the security is sold in the tax year or one of its lots names the taxed purchase. Covered by `tests/test_prior_year_transaction_tax.py`.
 
 An event is applied completely or not at all; anything unconfirmed stays a review item with a reason code, and the reasons are shown to the user (notice, Rechenwege table, TXT). Both the per-trade form (Italian derivative tax) and the daily aggregate were checked against real exports.
 
@@ -198,7 +196,7 @@ An export without any CLOSED_LOT row (Flex Query "Trades" without the "Closed Lo
 
 ## Extraction (`extract_ibkr_data.py`)
 
-`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, transaction taxes with the lots sold before, exchange rates and the currency ledger.
+`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, transaction taxes, closed lots (for that tax and as proof of which option sale a closing used up), exchange rates and the currency ledger.
 
 Exports of one account must not overlap, otherwise extraction raises `FlexExportError`. Therefore extraction deduplicates nothing: identical rows are separate fills, lots or bookings, and one `transactionID` can cover several bookings. A period that reaches back into the previous year counts from 1 January of its end year. `pnl_summary` rows of one year are summed per category, conid, ISIN, symbol and level, because a symbol can name several securities after a split. A section without rows writes no file. Regression: `tests/test_quarterly_history_extraction.py`.
 

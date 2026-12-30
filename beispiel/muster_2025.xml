@@ -98,18 +98,18 @@
 <FxTransaction accountId="U1234567" functionalCurrency="EUR" fxCurrency="USD" activityDescription="Kauf von Wertpapieren" dateTime="2025-09-12 16:00:00" reportDate="2025-09-12" quantity="-1500" proceeds="1350.0" cost="-1388.75" realizedPL="-38.75" code="C" levelOfDetail="TRANSACTION"/>
 </FxTransactions>
 <FIFOPerformanceSummaryInBase>
-<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="MUSA" conid="501" isin="US0000000501" realizedSTProfit="835.32" realizedSTLoss="0" totalRealizedPnl="835.32"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="BSPB" conid="502" isin="US0000000502" realizedSTProfit="0" realizedSTLoss="-376.27" totalRealizedPnl="-376.27"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="DEMO" conid="503" isin="US0000000503" realizedSTProfit="855.56" realizedSTLoss="-122.26" totalRealizedPnl="733.3"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="PROB" conid="504" isin="US0000000504" realizedSTProfit="288.0" realizedSTLoss="0" totalRealizedPnl="288.0"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="MUSA 250530P00040000" conid="601" isin="" realizedSTProfit="253.73" realizedSTLoss="0" totalRealizedPnl="253.73"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="MUSA 250620C00055000" conid="602" isin="" realizedSTProfit="103.29" realizedSTLoss="0" totalRealizedPnl="103.29"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="DEMO 250725P00200000" conid="603" isin="" realizedSTProfit="0" realizedSTLoss="-184.67" totalRealizedPnl="-184.67"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="BSPB 250404C00090000" conid="604" isin="" realizedSTProfit="139.08" realizedSTLoss="0" totalRealizedPnl="139.08"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="DEMO 251024P00190000" conid="605" isin="" realizedSTProfit="0" realizedSTLoss="-182.53" totalRealizedPnl="-182.53"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="DEMO 250919P00210000" conid="606" isin="" realizedSTProfit="492.5" realizedSTLoss="0" totalRealizedPnl="492.5"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="CASH" symbol="USD" conid="9" isin="" realizedSTProfit="64.2" realizedSTLoss="0" totalRealizedPnl="64.2"/>
-<FIFOPerformanceSummaryUnderlying assetCategory="CASH" symbol="USD" conid="9" isin="" realizedSTProfit="0" realizedSTLoss="-38.75" totalRealizedPnl="-38.75"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="MUSA" conid="501" isin="US0000000501" realizedSTProfit="835.32" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="835.32"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="BSPB" conid="502" isin="US0000000502" realizedSTProfit="0" realizedLTProfit="0" realizedSTLoss="-376.27" realizedLTLoss="0" totalRealizedPnl="-376.27"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="DEMO" conid="503" isin="US0000000503" realizedSTProfit="855.56" realizedLTProfit="0" realizedSTLoss="-122.26" realizedLTLoss="0" totalRealizedPnl="733.3"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="STK" symbol="PROB" conid="504" isin="US0000000504" realizedSTProfit="288.0" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="288.0"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="MUSA 250530P00040000" conid="601" isin="" realizedSTProfit="253.73" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="253.73"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="MUSA 250620C00055000" conid="602" isin="" realizedSTProfit="103.29" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="103.29"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="DEMO 250725P00200000" conid="603" isin="" realizedSTProfit="0" realizedLTProfit="0" realizedSTLoss="-184.67" realizedLTLoss="0" totalRealizedPnl="-184.67"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="BSPB 250404C00090000" conid="604" isin="" realizedSTProfit="139.08" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="139.08"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="DEMO 251024P00190000" conid="605" isin="" realizedSTProfit="0" realizedLTProfit="0" realizedSTLoss="-182.53" realizedLTLoss="0" totalRealizedPnl="-182.53"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="OPT" symbol="DEMO 250919P00210000" conid="606" isin="" realizedSTProfit="492.5" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="492.5"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="CASH" symbol="USD" conid="9" isin="" realizedSTProfit="64.2" realizedLTProfit="0" realizedSTLoss="0" realizedLTLoss="0" totalRealizedPnl="64.2"/>
+<FIFOPerformanceSummaryUnderlying assetCategory="CASH" symbol="USD" conid="9" isin="" realizedSTProfit="0" realizedLTProfit="0" realizedSTLoss="-38.75" realizedLTLoss="0" totalRealizedPnl="-38.75"/>
 <FIFOPerformanceSummaryUnderlying assetCategory="" symbol="" description="Total (All Assets)" totalRealizedPnl="2127.2"/>
 </FIFOPerformanceSummaryInBase>
 </FlexStatement></FlexStatements></FlexQueryResponse>

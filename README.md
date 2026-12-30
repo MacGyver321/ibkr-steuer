@@ -20,7 +20,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 - **Plausibilitätscheck** gegen IBKRs eigene Summen, optional zusätzlich gegen den IBKR-Standardbericht als CSV. Dieser Abgleich ist nur bei einem einzelnen Konto verfügbar
 - Optionen, Futures, T-Bills, Anleihen, Optionsscheine, CFDs, Dividenden, Zinsen, Stückzinsen, PIL
 - Export als Textreport und als Excel-Steuerreport mit allen Detailpositionen
-- Aufstellung für das Finanzamt mit Überleitung vom Ergebnis im Kontoauszug zur Anlage KAP, dazu eine eigene Seite mit den Fremdwährungsbewegungen
+- Aufstellung für das Finanzamt mit Überleitung vom Ergebnis im Kontoauszug zur Anlage KAP, dazu eigene Seiten mit den Fremdwährungsbewegungen und mit der Überleitung je Formularzeile
 - Berechnungsschritte und steuerliche Regeln direkt in der App dokumentiert
 
 ## So funktioniert es

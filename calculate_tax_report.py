@@ -2045,149 +2045,35 @@ def calculate_fx_gains(trades, fx_transactions, tax_year, base_currency='EUR',
     return results, total_gain, total_loss, has_prior_data
 
 
-def _get_open_option_sells(trades, a_cat, strike, expiry, pc, assignment_qty_for_series,
-                           underlying=None, alias_map=None, assignment_matches=None):
-    """Return only SELL trades still open after FIFO-consuming closed positions.
-
-    IBKR may have multiple SELL ExchTrades for the same option series (strike/expiry/putCall).
-    Some may have been bought back (BUY ExchTrade) or expired worthless before an assignment.
-    This function uses FIFO to determine which sells are still open:
-      close_qty = total_sell_qty - assignment_qty_for_series
-    The oldest close_qty sells are consumed; the remaining are returned with '_open_qty' set.
-
-    Wenn `underlying` angegeben ist, werden nur Sells fuer dieses Underlying
-    beruecksichtigt — wichtig, weil verschiedene Aktien dieselbe strike/expiry-
-    Kombination haben koennen (z.B. KWEB P 30 exp 2024-12-20 vs FXI P 30 exp
-    2024-12-20). `alias_map` erlaubt dabei conid-/ISIN-belegte Tickerwechsel,
-    ohne auf unsicheres String-Raten zurueckzufallen.
-
-    `assignment_matches` (_collect_assignment_fifo_matches) nennt die Verkäufe
-    je Andienung. Ihre Mengen stehen als `_reserved` am Verkauf und gelten
-    nicht als zurückgekauft oder verfallen: Ohne sie gälten die ältesten
-    Verkäufe als geschlossen, auch wenn sie vorher angedient wurden.
-    """
-    reserved_by_sell = defaultdict(dict)
-    for assignment_id, matches in (assignment_matches or {}).items():
-        for match in matches:
-            if match['exact_match']:
-                reserved = reserved_by_sell[id(match['sell'])]
-                reserved[assignment_id] = (
-                    reserved.get(assignment_id, 0)
-                    + int(round(match['sell_quantity'])))
-    # Nur eröffnende Verkäufe (openCloseIndicator): ein Long-Verkauf derselben
-    # Serie trägt keine Prämie; bei C;O zählt nur der eröffnende Anteil.
-    all_sells = sorted(
-        [t for t in trades
-         if t.get('assetCategory') == a_cat
-         and t.get('strike') == strike
-         and t.get('expiry') == expiry
-         and t.get('putCall') == pc
-         and _option_is_sell_open(t)
-         and (underlying is None
-              or _symbols_equivalent(
-                  t.get('underlyingSymbol', ''), underlying, alias_map))],
-        key=lambda t: t.get('dateTime', '') or t.get('tradeDate', '')
-    )
-    total_sell_qty = sum(int(round(_option_sell_open_quantity(t))) for t in all_sells)
-    close_qty = max(0, total_sell_qty - assignment_qty_for_series)
-
-    remaining_close = close_qty
-    open_sells = []
-    for s in all_sells:
-        s_qty = int(round(_option_sell_open_quantity(s)))
-        reserved = reserved_by_sell.get(id(s), {})
-        closed = min(remaining_close, max(0, s_qty - sum(reserved.values())))
-        remaining_close -= closed
-        if closed >= s_qty:
-            continue  # Fully consumed by close (buyback or expiry)
-        open_sells.append(
-            {**s, '_open_qty': s_qty - closed, '_reserved': dict(reserved)})
-    return open_sells
-
-
-def _sells_for_assignment(originals_state, assignment):
-    """Offene Verkäufe mit Höchstmenge: erst die der Andienung zugeordneten.
-
-    Danach die älteste freie Menge, ohne die Verkäufe anderer Andienungen.
-    """
-    for orig in originals_state:
-        yield orig, orig.get('_reserved', {}).pop(id(assignment), 0)
-    for orig in originals_state:
-        yield orig, orig.get('_open_qty', 0) - sum(
-            orig.get('_reserved', {}).values())
-
-
-def _consume_open_sells_fifo(originals_state, a_qty, mult, base_currency='EUR',
-                             usd_to_eur_rates=None, assignment=None):
-    """FIFO-Konsum aus open Sells fuer eine einzelne Andienung.
-
-    Mit ``assignment`` gehen die ihr zugeordneten Verkäufe vor
-    (_sells_for_assignment).
-
-    originals_state: Liste von _get_open_option_sells()-Dicts (sortiert nach
-    dateTime aufsteigend). Wird IN-PLACE mutiert: '_open_qty' wird pro Eintrag
-    reduziert um die durch diese Andienung verbrauchte Menge.
-
-    Wichtig: premium_eur wird per-Fill akkumuliert, nicht ueber einen kontrakt-
-    gewichteten FX-Mittelwert. Sonst entstehen bei Fills mit unterschiedlichen
-    Preisen und FX-Raten Konversionsfehler (Issue Codex P2).
-
-    Returns: (premium_raw, commission_raw, fx_weighted, premium_eur, sells_consumed, consumed_qty)
-    - premium_raw, commission_raw: Brutto-Werte in Trade-Waehrung
-    - fx_weighted: kontrakt-gewichtete Summe der fxRateToBase (nur fuer Display
-      des effektiven Mittelkurses; NICHT fuer EUR-Konversion verwenden)
-    - premium_eur: NETTO-EUR (Praemie + Kommission), per-Fill exakt umgerechnet
-    - sells_consumed: Liste von (orig_dict, consume_qty) fuer Detail-Tracking
-    """
-    remaining = a_qty
-    premium_raw = 0.0
-    commission_raw = 0.0
-    fx_weighted = 0.0
-    premium_eur = 0.0
-    consumed = 0
-    sells_consumed = []
-    for orig, limit in _sells_for_assignment(originals_state, assignment):
-        if remaining <= 0:
-            break
-        q_avail = min(orig.get('_open_qty', 0), limit)
-        if q_avail <= 0:
-            continue
-        consume = min(remaining, q_avail)
-        components = _premium_components_for_consumed_sell(
-            orig, consume, mult, base_currency, usd_to_eur_rates
-        )
-        if components is None:
-            orig['_open_qty'] -= consume
-            remaining -= consume
-            continue
-        premium_raw += components['premium_raw']
-        commission_raw += components['commission_raw']
-        fx_weighted += components['fx_weighted']
-        premium_eur += components['premium_eur']
-        consumed += consume
-        sells_consumed.append((orig, consume))
-        orig['_open_qty'] -= consume
-        remaining -= consume
-    return premium_raw, commission_raw, fx_weighted, premium_eur, sells_consumed, consumed
+def _assignment_quantity_without_sale(quantity, matches):
+    """Angediente Kontrakte, deren Optionsverkauf nicht geladen ist."""
+    missing = quantity - sum(m['assignment_quantity'] for m in matches)
+    # Nach einem Split entsteht die Menge aus der Kostenbasis (Rundung).
+    return round(missing, 4) if missing > 0.01 else 0
 
 
 def _consume_assignment_fifo_matches(matches, assignment_multiplier,
                                      base_currency='EUR',
                                      usd_to_eur_rates=None, raw_only=False):
-    """Berechnet die Prämie aus splitfaehig vorab zugeordneten SELL-Slices.
+    """Berechnet die Prämie aus den vorab zugeordneten SELL-Slices.
+
+    premium_eur wird je Ausführung umgerechnet, nicht über einen gewichteten
+    Kursmittelwert.
 
     Die Praemie verwendet Menge und Multiplikator des urspruenglichen SELLs.
     Fuer Aktienrouting und Detailausgabe wird dagegen die durch die
     Kapitalmassnahme entstandene neue Assignment-Menge weitergereicht.
 
-    Returns dieselbe Aggregat-Struktur wie _consume_open_sells_fifo; Eintraege
-    in sells_consumed sind hier (sell, alte_menge, neue_menge).
+    Returns: (premium_raw, commission_raw, fx_weighted, premium_eur,
+    sells_consumed, consumed_assignment_qty). premium_raw und commission_raw
+    in Handelswährung, fx_weighted nur zur Anzeige, premium_eur netto;
+    sells_consumed enthält (sell, alte_menge, neue_menge).
     """
     premium_raw = 0.0
     commission_raw = 0.0
     fx_weighted = 0.0
     premium_eur = 0.0
-    consumed_assignment_qty = 0.0
+    consumed_assignment_qty = 0
     sells_consumed = []
 
     for match in matches:
@@ -2212,6 +2098,8 @@ def _consume_assignment_fifo_matches(matches, assignment_multiplier,
         commission_raw += components['commission_raw']
         fx_weighted += components['fx_weighted']
         premium_eur += components['premium_eur']
+        if float(assignment_qty).is_integer():
+            assignment_qty = int(assignment_qty)    # Anzeige: 1 statt 1.0
         consumed_assignment_qty += assignment_qty
         sells_consumed.append((sell, sell_qty, assignment_qty))
 
@@ -4281,27 +4169,6 @@ def _annotate_close_open_lot_quantities(trades, closed_lots):
             t['_lot_closed_quantity'] = closed_by_execution[execution]
 
 
-def _annotate_lot_openings(trades, closed_lots):
-    """Hängt an Options-Schließungen die Verkäufe, die ihre CLOSED_LOTs nennen.
-
-    IBKR entscheidet, welchen Verkauf eine Schließung trifft. Internes Feld
-    `_lot_openings` (transactionID des Verkaufs -> Menge), gelesen von
-    _fifo_candidates; ohne Lots fehlt es.
-    """
-    openings = defaultdict(lambda: defaultdict(float))
-    for lot in closed_lots:
-        execution, opener = (str(lot.get(field) or '').strip() for field in
-                             ('closingTransactionID', 'transactionID'))
-        if (execution and opener and lot.get('buySell') == 'BUY'
-                and lot.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')):
-            openings[execution][opener] += abs(safe_float(lot.get('quantity')))
-    for t in trades:
-        execution = str(t.get('transactionID') or '').strip()
-        if (t.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
-                and execution in openings):
-            t['_lot_openings'] = dict(openings[execution])
-
-
 def _close_open_closing_quantity(t):
     """Schließender Anteil einer C;O-Ausführung in Kontrakten, sonst None.
 
@@ -4779,7 +4646,8 @@ def _transfer_lot_key(lot):
         'quantity'))
 
 
-def _transfer_close_adjustments(trades, tax_year, transfer_events, closed_lots):
+def _transfer_close_adjustments(trades, tax_year, transfer_events, closed_lots,
+                                openers=None):
     """Prämie übertragener Shorts in den Schließungen des Steuerjahres.
 
     IBKR führt beim Übertrag die Kostenbasis fort; Rückkauf oder Verfall im
@@ -4820,7 +4688,8 @@ def _transfer_close_adjustments(trades, tax_year, transfer_events, closed_lots):
         on_prior_close=lambda *args: None,
         on_current_open=lambda *args: None,
         on_transfer_close=lambda key, sell, take, close: found.append(
-            (key, sell, take, close)))
+            (key, sell, take, close)),
+        openers=openers)
 
     executions, ambiguous, lot_sums = {}, set(), {}
     for key, sell, take, close in found:
@@ -5623,42 +5492,45 @@ def _consume_tageskurs_pnl_adjustment(lot, adj_exact, adj_date,
     return adjustment
 
 
-def _fifo_candidates(open_lots, close, named):
-    """Offene Verkäufe mit Höchstmenge in der Folge, in der `close` sie trifft.
+def _documented_openers(closed_lots):
+    """Eröffnende Verkäufe je Schließung einer Short-Option laut IBKR.
 
-    Zuerst die Verkäufe, die das CLOSED_LOT der Schließung nennt, dann nach
-    FIFO. Ausgenommen ist dabei, was die Lots späterer Schließungen nennen:
-    ``named`` führt diese Mengen je Verkauf (transactionID) und wird hier um
-    die der Schließung gemindert.
+    Das CLOSED_LOT nennt über ``closingTransactionID`` die Schließung und
+    über ``transactionID`` den Verkauf, den IBKR dafür ausgebucht hat, auch
+    bei einer Andienung mit Ergebnis 0. Rückgabe: Schließung → Verkauf →
+    (Kontrakte nach der Zählung der Schließung, Kostenbasis).
     """
-    openings = dict(close.get('_lot_openings', {}))
-    for opener, quantity in openings.items():
-        named[opener] -= quantity
-    for lot in open_lots:
-        opener = str(lot['trade'].get('transactionID') or '').strip()
-        if openings.get(opener, 0) > 0:
-            before = lot['remaining']
-            yield lot, openings[opener]
-            openings[opener] -= before - lot['remaining']
-    for lot in open_lots:
-        opener = str(lot['trade'].get('transactionID') or '').strip()
-        yield lot, lot['remaining'] - max(0.0, named.get(opener, 0.0))
+    openers = defaultdict(lambda: defaultdict(lambda: (0.0, 0.0)))
+    for lot in closed_lots:
+        closing = (lot.get('closingTransactionID') or '').strip()
+        opening = (lot.get('transactionID') or '').strip()
+        if (closing and opening and lot.get('buySell') == 'BUY'
+                and lot.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')):
+            quantity, basis = openers[closing][opening]
+            openers[closing][opening] = (
+                quantity + abs(safe_float(lot.get('quantity'))),
+                basis + abs(safe_float(lot.get('cost'))))
+    return {closing: dict(sells) for closing, sells in openers.items()}
 
 
 def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
                        on_consume=None, on_prior_open=None,
                        on_transfer_close=None, on_transfer_open=None,
-                       on_transfer_out=None):
+                       on_transfer_out=None, openers=None):
     """FIFO ueber die vollstaendige Series-Historie bis zum Steuerjahresende.
 
-    Nennt IBKRs CLOSED_LOT den geschlossenen Verkauf, gilt dieser statt der
-    zeitlichen Folge (_fifo_candidates).
     Aktuelle Rueckkaeufe verbrauchen zuerst noch offene Vorjahres-Sells; so
     werden aktuelle Sells nicht faelschlich als geschlossen behandelt und
     Vorjahrespraemien nur fuer tatsaechlich im Steuerjahr geschlossene Lots
     korrigiert. Serien laufen ueber IBKRs conid (_option_match_identity).
     Bei durch Splits geaenderten Terms wird nach FIFO-Kostenbasis statt nach
     Kontraktzahl konsumiert (z.B. 1x P88 -> 2x P44).
+
+    Nennt IBKR im CLOSED_LOT der Schließung den Verkauf (openers, siehe
+    _documented_openers), wird genau dieser verbraucht. Die zeitliche
+    Reihenfolge gilt nur, soweit dieser Beleg fehlt, und nie für Verkäufe,
+    die der Beleg einer späteren Schließung zuordnet. Ist der belegte Verkauf
+    nicht geladen, verbraucht die Schließung keinen anderen eigenen Verkauf.
 
     Event-Klassifikation innerhalb der Loop:
       - ExchTrade SELL mit eröffnendem Anteil (openCloseIndicator O bzw.
@@ -5701,12 +5573,36 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
     occ_rename_matches = []
     epsilon = 0.0000001
 
+    def transaction(row):
+        return (row.get('transactionID') or '').strip()
+
+    def split_terms(sell_key, sell, close_key, close):
+        # Ein reiner Tickerwechsel derselben Options-conid lässt Menge und
+        # Multiplikator unverändert. Nur nach echten Contract-Adjustments
+        # (Split) wird über die Kostenbasis zugeordnet.
+        return (sell_key != close_key
+                and not _option_contract_terms_equal(sell, close))
+
     for identity, events in event_groups.items():
         open_lots = []
-        named = defaultdict(float)
-        for _key, ev in events:
-            for opener, quantity in ev.get('_lot_openings', {}).items():
-                named[opener] += quantity
+        # Verkauf → {Schließung: belegte Menge in Kontrakten des Verkaufs}
+        reserved = defaultdict(dict)
+        sells = {transaction(row): (key, row) for key, row in events
+                 if row.get('buySell') == 'SELL' and transaction(row)}
+        for key, row in events:
+            if row.get('buySell') == 'SELL':
+                continue
+            for opening, (quantity, basis) in (openers or {}).get(
+                    transaction(row), {}).items():
+                if opening not in sells:
+                    continue
+                sell_key, sell = sells[opening]
+                if split_terms(sell_key, sell, key, row):
+                    sell_qty = _option_sell_open_quantity(sell)
+                    sell_basis = _option_sell_open_basis(sell, sell_qty)
+                    quantity = (sell_qty * basis / sell_basis
+                                if sell_basis > epsilon else 0.0)
+                reserved[opening][id(row)] = quantity
         for k, ev in sorted(events, key=lambda pair: _option_sort_key(pair[1])):
             ev_date = parse_date(ev.get('reportDate') or ev.get('dateTime') or ev.get('tradeDate'))
             if not ev_date:
@@ -5737,54 +5633,70 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
             close_basis = abs(safe_float(ev.get('cost')))
             remaining_close_basis = close_basis
 
-            for lot, limit in _fifo_candidates(open_lots, ev, named):
-                if remaining_close <= epsilon:
-                    break
-                if lot['remaining'] <= epsilon or limit <= epsilon:
-                    continue
-                exact_match = lot['key'] == k
-                if not exact_match \
-                        and not _option_split_terms_compatible(lot['trade'], ev):
-                    continue
+            eligible = [
+                lot for lot in open_lots
+                if (lot['key'] == k
+                    or _option_split_terms_compatible(lot['trade'], ev))
                 # Eine rekonstruierte Eröffnung gehört zu ihrer belegten
                 # Schließung im Steuerjahr, nie zu einer früheren und nie
                 # zu einem abgehenden Übertrag.
-                if (lot['trade'].get('_open_rate_eur')
-                        and (ev_date.year < tax_year or ev.get('_transfer_out'))):
-                    continue
+                and not (lot['trade'].get('_open_rate_eur')
+                         and (ev_date.year < tax_year or ev.get('_transfer_out')))
                 # Ein übertragener Short liegt erst ab dem Übertrag hier.
-                if (lot['transfer'] and _option_sort_key(ev)
-                        < lot['transfer']['available_from']):
+                and not (lot['transfer'] and _option_sort_key(ev)
+                         < lot['transfer']['available_from'])]
+            # Zuerst die laut IBKR ausgebuchten Verkäufe, dann der Rest nach
+            # der Reihenfolge.
+            documented = {
+                opening: list(proof) for opening, proof
+                in (openers or {}).get(transaction(ev), {}).items()}
+            for lot, proof in (
+                    [(lot, documented[transaction(lot['trade'])]) for lot in eligible
+                     if transaction(lot['trade']) in documented]
+                    + [(lot, None) for lot in eligible]):
+                if remaining_close <= epsilon:
+                    break
+                if lot['remaining'] <= epsilon:
+                    continue
+                opening = transaction(lot['trade'])
+                exact_match = lot['key'] == k
+                basis_match = split_terms(lot['key'], lot['trade'], k, ev)
+                available_close, available = remaining_close, lot['remaining']
+                available_basis = remaining_close_basis
+                if proof is not None:
+                    available_close = min(remaining_close, proof[0])
+                    available_basis = min(remaining_close_basis, proof[1])
+                elif opening and not lot['transfer']:
+                    available_close -= sum(p[0] for p in documented.values())
+                    available = min(available, sum(
+                        other['remaining'] for other in open_lots
+                        if transaction(other['trade']) == opening
+                    ) - sum(quantity for close_id, quantity
+                            in reserved[opening].items() if close_id != id(ev)))
+                    available_basis *= max(0.0, available_close) / remaining_close
+                if available_close <= epsilon or available <= epsilon:
                     continue
 
-                # Ein reiner Tickerwechsel derselben Options-conid hat
-                # unveraenderte Mengen-/Multiplier-Terme und wird normal
-                # nach Kontraktzahl konsumiert. Nur echte Contract-
-                # Adjustments/Splits brauchen den kostenbasierten Ratio-
-                # Match.
-                basis_match = (
-                    not exact_match
-                    and not _option_contract_terms_equal(
-                        lot['trade'], ev)
-                )
                 if basis_match:
                     if (lot['remaining_basis'] <= epsilon
-                            or remaining_close_basis <= epsilon):
+                            or available_basis <= epsilon):
                         continue
-                    take_basis = min(lot['remaining_basis'], remaining_close_basis)
+                    take_basis = min(
+                        lot['remaining_basis'], available_basis,
+                        lot['original_basis'] * available
+                        / lot['original_quantity'])
                     take_fraction = (
                         take_basis / lot['original_basis']
                         if lot['original_basis'] > epsilon else 0.0
                     )
                     take = lot['original_quantity'] * take_fraction
-                    close_take = remaining_close * (
-                        take_basis / remaining_close_basis
-                    )
+                    close_take = available_close * take_basis / available_basis
                     lot['remaining_basis'] -= take_basis
                     remaining_close_basis -= take_basis
                 else:
-                    take = min(lot['remaining'], remaining_close, limit)
+                    take = min(available, available_close)
                     close_take = take
+                    take_basis = close_basis * close_take / close_qty
                     if lot['original_quantity'] > epsilon:
                         lot['remaining_basis'] = max(
                             0.0,
@@ -5792,12 +5704,11 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
                             - lot['original_basis']
                             * take / lot['original_quantity'],
                         )
-                    if close_qty > epsilon:
-                        remaining_close_basis = max(
-                            0.0,
-                            remaining_close_basis
-                            - close_basis * close_take / close_qty,
-                        )
+                    remaining_close_basis = max(
+                        0.0, remaining_close_basis - take_basis)
+                if proof is not None:
+                    proof[0] -= close_take
+                    proof[1] -= take_basis
 
                 sell_date = parse_date(lot['trade'].get('reportDate') or lot['trade'].get('dateTime') or lot['trade'].get('tradeDate'))
                 if on_consume is not None:
@@ -5840,6 +5751,8 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
                     })
                 lot['remaining'] -= take
                 remaining_close -= close_take
+            for closings in reserved.values():
+                closings.pop(id(ev), None)
 
         for lot in open_lots:
             if lot['remaining'] <= epsilon:
@@ -5857,31 +5770,19 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
     return occ_rename_matches
 
 
-def _collect_assignment_fifo_matches(trades, tax_year, include_prior=False,
-                                     transfers_out=()):
-    """Ermittelt splitfaehige FIFO-Slices fuer Andienungen bis zum Steuerjahr.
+def _collect_assignment_fifo_matches(trades, tax_year, transfer_events=(),
+                                     openers=None):
+    """Ermittelt die Verkäufe hinter den Andienungen bis zum Steuerjahr.
 
     Der Zufluss-FIFO kennt bereits Buybacks, Verfaelle und fruehere
     Andienungen. Durch Wiederverwendung desselben Konsum-States kann eine
     Andienung nach Kapitalmassnahme nicht dieselben Original-SELLs erneut
-    beanspruchen. Rueckgabe:
-      - {id(assignment_row): [{sell, sell_quantity, assignment_quantity}]}
-      - Set der conid-Identitaeten, deren Terms sich im Verlauf geaendert haben.
-
-    ``transfers_out``: Shorts, die in ein anderes Konto gingen; ihr Verkauf kann
-    hier nicht mehr angedient werden.
+    beanspruchen. Übertragene Shorts verbrauchen Andienungen ohne Slice: Ihre
+    Prämie ist beim abgebenden Konto zugeflossen. Rückgabe:
+    {id(assignment_row): [{sell, sell_quantity, assignment_quantity}]}
     """
     series_events = _collect_option_series_events(
-        trades, tax_year, transfers_out)
-    keys_by_identity = defaultdict(set)
-    for key, events in series_events.items():
-        for event in events:
-            keys_by_identity[_option_match_identity(event)].add(key)
-    adjusted_identities = {
-        identity for identity, keys in keys_by_identity.items()
-        if len(keys) > 1
-    }
-
+        trades, tax_year, transfer_events)
     assignment_matches = defaultdict(list)
 
     def _record_assignment_consume(sell, close, sell_qty, assignment_qty,
@@ -5896,10 +5797,9 @@ def _collect_assignment_fifo_matches(trades, tax_year, include_prior=False,
             and close.get('buySell') == 'BUY'
             and abs(safe_float(close.get('fifoPnlRealized'))) < 0.01
             and close_date is not None
-            and (close_date.year <= tax_year if include_prior
-                 else close_date.year == tax_year)
+            and close_date.year <= tax_year
         )
-        if not is_assignment:
+        if not is_assignment or sell.get('_transfer_in'):
             return
         assignment_matches[id(close)].append({
             'sell': sell,
@@ -5914,8 +5814,9 @@ def _collect_assignment_fifo_matches(trades, tax_year, include_prior=False,
         on_prior_close=lambda _key, _sell, _qty: None,
         on_current_open=lambda _key, _sell, _qty: None,
         on_consume=_record_assignment_consume,
+        openers=openers,
     )
-    return dict(assignment_matches), adjusted_identities
+    return dict(assignment_matches)
 
 
 def _future_assignment_values_close(actual, expected):
@@ -6500,7 +6401,8 @@ def _resolve_future_assignment(ctx, case):
         ctx, case, future, expected_raw, delivery_price)
 
 
-def _collect_future_assignment_adjustments(trades, closed_lots, tax_year):
+def _collect_future_assignment_adjustments(trades, closed_lots, tax_year,
+                                           assignment_matches):
     """Findet belegte FOP/FSFOP-Praemien in realisierten FUT-PnL-Zeilen.
 
     Der Aktienpfad ist absichtlich ungeeignet: ein Optionskontrakt liefert
@@ -6517,8 +6419,6 @@ def _collect_future_assignment_adjustments(trades, closed_lots, tax_year):
 
     Returns ``(adjustments_by_trade_oid, audit_details, review_items)``.
     """
-    assignment_matches, _ = _collect_assignment_fifo_matches(
-        trades, tax_year, include_prior=True)
     ctx = _FutureAssignmentContext(trades, closed_lots, tax_year)
 
     assignments = sorted(
@@ -7742,8 +7642,8 @@ def _name_taxed_premiums(counterparts, details):
 def _proven_sells(details, openings_by_close):
     """Andienungen, deren Verkauf der Nachweis zeigen darf (Transaktionsnummern).
 
-    Die Prämienrechnung folgt dem Closed Lot, soweit dessen Verkauf geladen
-    ist. Nennt das Closed Lot andere, bleibt der Verkauf weg, statt
+    Die Prämienrechnung verbraucht die Verkäufe einer Serie nach eigener
+    Reihenfolge. Nennt das Closed Lot andere, bleibt der Verkauf weg, statt
     einen falschen zu zeigen.
     """
     used = defaultdict(lambda: defaultdict(float))
@@ -8138,12 +8038,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     prior_transaction_taxes, _ = _dedupe_funds(load_csv(
         os.path.join(ib_tax_dir, 'prior_transaction_taxes.csv')))
-    # Lots der Vorjahre dienen nur der Kaufsteuer und der Zuordnung von
-    # Optionsverkäufen und bleiben deshalb getrennt.
+    # Lots der Vorjahre dienen nur der Kaufsteuer und als Beleg, welchen
+    # Optionsverkauf eine Schließung ausbucht; sie bleiben deshalb getrennt.
     prior_closed_lots = load_csv(
         os.path.join(ib_tax_dir, 'prior_closed_lots.csv'))
     _annotate_lot_split_factors(prior_closed_lots, stock_split_index)
-    _annotate_lot_openings(trades, prior_closed_lots + _alias_closed_lots)
     transaction_tax_adjustments, transaction_tax_resolved_oids, \
         transaction_tax_audit = _collect_transaction_tax_adjustments(
             funds, trades, _alias_closed_lots, tax_year, base_currency,
@@ -8339,19 +8238,24 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # weitertragen. Die belegte Korrektur wird vor dem normalen Routing
     # angewandt, damit ein Gewinn-/Verlustwechsel automatisch in allen Topf-2-
     # Summen und in der Futures-Aufschluesselung konsistent bleibt.
+    # Eine Zuordnung für alle Andienungen: IBKRs Beleg aus den Closed Lots,
+    # sonst die zeitliche Reihenfolge. Vorjahres-Lots dienen nur als Beleg.
+    transfer_events = option_transfers['shorts_in'] + option_transfers['outs']
+    option_openers = _documented_openers(prior_closed_lots + all_option_closed_lots)
+    assignment_matches = _collect_assignment_fifo_matches(
+        trades, tax_year,
+        transfer_events=transfer_events, openers=option_openers)
     (future_assignment_adjustments,
      future_assignment_corrections,
      future_assignment_review_items) = \
         _collect_future_assignment_adjustments(
-            trades, _alias_closed_lots, tax_year)
+            trades, _alias_closed_lots, tax_year, assignment_matches)
 
     # Übertragene Shorts: die beim abgebenden Konto zugeflossene Prämie aus
     # der schließenden Ausführung herausrechnen (_transfer_close_adjustments),
     # ebenfalls vor dem Routing, damit Zeile 22 und die Topf-2-Spalten stimmen.
     transfer_close = _transfer_close_adjustments(
-        trades, tax_year,
-        option_transfers['shorts_in'] + option_transfers['outs'],
-        option_closed_lots)
+        trades, tax_year, transfer_events, option_closed_lots, option_openers)
     transfer_correction_eur_by_trade = {}
 
     # Belegte STK-Schlussausfuehrungen mit fifoPnlRealized == 0 (Break-even):
@@ -8656,27 +8560,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     opt_assignments = _collect_option_assignments(trades, tax_year)
 
-    # Issue #53: Bei mehreren Andienungen derselben Series werden die Original-Sells
-    # FIFO konsumiert (aelteste zuerst), nicht als Durchschnitt verteilt. State pro
-    # Series wird zwischen den Iterationen weitergetragen — analog zum Cross-Year-
-    # Block (Issue #54). Andienungen werden zeitlich sortiert, damit (a) der Series-
-    # State chronologisch konsumiert wird und (b) pending_stk_corrections[underlying]
-    # in chronologischer Reihenfolge entsteht — Voraussetzung fuer FIFO-konforme
-    # Praemien-Korrektur ueber Stock-Verkaeufe desselben Underlyings (z.B. mehrere
-    # SVOL-Series mit unterschiedlichen Strikes). trades.csv ist in IBKR-Flex-Queries
-    # NICHT garantiert chronologisch, daher muss explizit sortiert werden.
+    # Zeitlich sortiert, weil trades.csv nicht chronologisch ist: Aus dieser
+    # Reihenfolge entsteht pending_stk_corrections[underlying] für die Prämien-
+    # Korrektur der Aktienverkäufe. Welchen Verkauf eine Andienung ausbucht,
+    # steht in assignment_matches (_collect_assignment_fifo_matches).
     opt_assignments_sorted = sorted(
         opt_assignments,
         key=lambda t: (t.get('dateTime', '') or t.get('tradeDate', '') or t.get('reportDate', '') or '')
     )
-    _current_year_series_state = {}  # {(a_cat, underlying, strike, expiry, putCall): originals_state}
-    _assignment_fifo_matches, _adjusted_assignment_identities = \
-        _collect_assignment_fifo_matches(
-            trades, tax_year, include_prior=True,
-            transfers_out=option_transfers['outs'])
-    reconstructed_identities = {
-        _option_match_identity(t) for t in reconstructed_openings}
-
     for a in opt_assignments_sorted:
         strike = a.get('strike')
         expiry = a.get('expiry')
@@ -8686,134 +8577,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if not strike or not expiry or not pc or a_qty == 0:
             continue
 
-        # Total assignment qty for this series (all years) to determine open sells.
-        # underlyingSymbol einbeziehen — verschiedene Aktien koennen dieselbe
-        # strike/expiry-Kombination haben (z.B. KWEB P 30 vs FXI P 30).
-        a_underlying = a.get('underlyingSymbol', '')
-        canonical_underlying = _canon_symbol(
-            a_underlying, underlying_alias_map)
-        series_key = (
-            a_cat, canonical_underlying, strike, expiry, pc)
-        assignment_identity = _option_match_identity(a)
-        # Auch bei Eröffnungen aus Closed Lots: Der FIFO weiß, welche davon
-        # schon zurückgekauft sind und dass frühere Andienungen aus
-        # teilweise geladener Historie sie nicht verbrauchen.
-        uses_adjusted_terms = (
-            assignment_identity in _adjusted_assignment_identities
-            or assignment_identity in reconstructed_identities
-        )
-
-        if uses_adjusted_terms:
-            fifo_matches = _assignment_fifo_matches.get(id(a), [])
-            if not fifo_matches:
-                symbol = a.get('symbol', f"{strike} {expiry} {pc}")
-                print(f"  Stillhalter: Kein Original-SELL gefunden für {symbol} {expiry} {pc}")
-                stillhalter_unmatched.append({
-                    'symbol': symbol,
-                    'strike': strike,
-                    'expiry': expiry,
-                    'putCall': pc,
-                    'quantity': a_qty,
-                    'dateTime': a.get('dateTime', a.get('tradeDate', ''))
-                })
-                continue
-
-            # Fuer Aktienrouting zaehlt die neue Kontraktmenge der Andienung.
-            # Die Praemie selbst wird aus Menge und Multiplikator der alten
-            # SELL-Slices rekonstruiert.
-            mult_value = safe_float(a.get('multiplier'), 0.0)
-            if mult_value <= 0:
-                mult_value = safe_float(
-                    fifo_matches[0]['sell'].get('multiplier'), 100
-                )
-            mult = int(mult_value)
-            (
-                premium_raw,
-                commission_raw,
-                fx_weighted,
-                premium_eur,
-                sells_consumed,
-                consumed_qty,
-            ) = _consume_assignment_fifo_matches(
-                fifo_matches,
-                mult,
-                base_currency,
-                usd_to_eur_rates,
-            )
-            if consumed_qty == 0 or premium_raw == 0:
-                continue
-            stillhalter_premium_eur += premium_eur
-            stillhalter_count += 1
-            stillhalter_details.extend(
-                _build_stillhalter_details_for_assignment(
-                    a, strike, expiry, pc, a_qty, mult, tax_year,
-                    sells_consumed, premium_raw, commission_raw, premium_eur,
-                    base_currency, usd_to_eur_rates,
-                )
-            )
-            continue
-
-        if series_key not in _current_year_series_state:
-            assign_qty_series = sum(
-                abs(int(safe_float(t.get('quantity'))))
-                for t in trades
-                if t.get('assetCategory') == a_cat
-                and t.get('transactionType') == 'BookTrade'
-                and t.get('buySell') == 'BUY'
-                and t.get('strike') == strike
-                and t.get('expiry') == expiry
-                and t.get('putCall') == pc
-                and _symbols_equivalent(
-                    t.get('underlyingSymbol', ''), a_underlying,
-                    underlying_alias_map)
-                and abs(safe_float(t.get('fifoPnlRealized'))) < 0.01
-            )
-            state = _get_open_option_sells(
-                loaded_trades, a_cat, strike, expiry, pc, assign_qty_series,
-                underlying=a_underlying, alias_map=underlying_alias_map,
-                assignment_matches=_assignment_fifo_matches,
-            )
-
-            # Issue #61: Pre-consume Vorjahres-Andienungen derselben Series, damit
-            # der Same-Year-Block FIFO bei den juengeren OPEN Sells startet. Ohne
-            # diesen Schritt konsumiert der Same-Year-Block die aeltesten Sells,
-            # die konzeptionell zur Vorjahres-Andienung gehoeren (im Vorjahres-Lauf
-            # bereits versteuert). Gilt fuer Calls UND Puts (series_key enthaelt pc).
-            prior_assigns = sorted(
-                [t for t in trades
-                 if t.get('assetCategory') == a_cat
-                 and t.get('transactionType') == 'BookTrade'
-                 and t.get('buySell') == 'BUY'
-                 and t.get('strike') == strike
-                 and t.get('expiry') == expiry
-                 and t.get('putCall') == pc
-                 and _symbols_equivalent(
-                     t.get('underlyingSymbol', ''), a_underlying,
-                     underlying_alias_map)
-                 and abs(safe_float(t.get('fifoPnlRealized'))) < 0.01
-                 and (pd_ := parse_date(t.get('reportDate') or t.get('dateTime') or t.get('tradeDate'))) is not None
-                 and pd_.year < tax_year],
-                key=lambda t: (t.get('dateTime', '') or t.get('tradeDate', '') or t.get('reportDate', '') or '')
-            )
-            if prior_assigns and state:
-                first_open_pre = next((o for o in state if o.get('_open_qty', 0) > 0), None)
-                if first_open_pre and safe_float(first_open_pre.get('multiplier')) > 0:
-                    mult_pre = int(safe_float(first_open_pre.get('multiplier'), 100))
-                else:
-                    mult_pre = int(safe_float(prior_assigns[0].get('multiplier'), 100))
-                for pa in prior_assigns:
-                    pa_qty = abs(int(safe_float(pa.get('quantity'))))
-                    if pa_qty <= 0:
-                        continue
-                    _consume_open_sells_fifo(
-                        state, pa_qty, mult_pre, base_currency,
-                        usd_to_eur_rates, assignment=pa)
-
-            _current_year_series_state[series_key] = state
-
-        originals_state = _current_year_series_state[series_key]
-
-        if not originals_state:
+        matches = assignment_matches.get(id(a), [])
+        missing_qty = _assignment_quantity_without_sale(a_qty, matches)
+        if missing_qty:
             symbol = a.get('symbol', f"{strike} {expiry} {pc}")
             print(f"  Stillhalter: Kein Original-SELL gefunden für {symbol} {expiry} {pc}")
             stillhalter_unmatched.append({
@@ -8821,25 +8587,19 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'strike': strike,
                 'expiry': expiry,
                 'putCall': pc,
-                'quantity': a_qty,
+                'quantity': missing_qty,
                 'dateTime': a.get('dateTime', a.get('tradeDate', ''))
             })
+        if not matches:
             continue
 
-        # Multiplier aus dem ersten offenen Original-SELL bevorzugen (entspricht dem
-        # Kontrakt, dessen Praemie konsumiert wird). Fallback auf BookTrade-Andienung,
-        # wenn der Original-SELL keinen mult-Wert hat (FOP/FSFOP koennten abweichen).
-        first_open = next((o for o in originals_state if o.get('_open_qty', 0) > 0), None)
-        if first_open and safe_float(first_open.get('multiplier')) > 0:
-            mult = int(safe_float(first_open.get('multiplier'), 100))
-        else:
-            mult = int(safe_float(a.get('multiplier'), 100))
-
+        # Für das Aktienrouting zählt die Kontraktmenge der Andienung, die
+        # Prämie kommt aus Menge und Multiplikator der Verkäufe (Split).
+        mult = int(safe_float(a.get('multiplier'), 0)
+                   or safe_float(matches[0]['sell'].get('multiplier'), 100))
         premium_raw, commission_raw, fx_weighted, premium_eur, sells_consumed, consumed_qty = \
-            _consume_open_sells_fifo(
-                originals_state, a_qty, mult, base_currency, usd_to_eur_rates,
-                assignment=a)
-
+            _consume_assignment_fifo_matches(
+                matches, mult, base_currency, usd_to_eur_rates)
         if consumed_qty == 0 or premium_raw == 0:
             continue
 
@@ -9407,7 +9167,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     zufluss_details = []
     prior_zufluss_details = []
 
-    transfer_events = option_transfers['shorts_in'] + option_transfers['outs']
     series_events = _collect_option_series_events(
         trades, tax_year, transfer_events)
 
@@ -9564,6 +9323,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         on_transfer_out=lambda key, sell, qty, out: _add_current_zufluss(
             key, sell, qty, record_open=False,
             transferred_to=out['_transfer_out']['to_account']),
+        openers=option_openers,
     )
 
     if option_transfer_assignments:
@@ -9879,11 +9639,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             key = (sym, open_date)
             _xy_closed_share_remaining[key] = _xy_closed_share_remaining.get(key, 0) + qty
 
-    # Issue #54: Bei mehreren Andienungen derselben Series werden die Original-Sells
-    # FIFO konsumiert (aelteste zuerst), nicht als Durchschnitt verteilt. State pro
-    # Series wird zwischen den Iterationen weitergetragen. Andienungen werden zeitlich
-    # sortiert, damit die fruehere Andienung die aelteren Sells bekommt.
-    # Sort-Key: dateTime → tradeDate → reportDate (analog zum Filter oben).
+    # Zeitlich sortiert (dateTime, tradeDate, reportDate): Die frühere Andienung
+    # bekommt ihre Aktien-Lots zuerst.
     prior_put_assignments_sorted = sorted(
         prior_put_assignments,
         key=lambda t: (t.get('dateTime', '') or t.get('tradeDate', '') or t.get('reportDate', '') or '')
@@ -9905,11 +9662,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         _xy_put_assignment_series[
             (_assignment_underlying, _assignment_date)
         ].add(_series_identity)
-    # series_key umfasst die stabile Underlying-Aliasgruppe — verschiedene
-    # Aktien mit gleicher strike/expiry-Kombination bleiben getrennt, ein
-    # belegter Tickerwechsel (OLD→NEW) dagegen teilt denselben FIFO-State.
-    _prior_put_series_state = {}  # {(a_cat, underlying, strike, expiry): originals_state_list}
-
     for a in prior_put_assignments_sorted:
         strike = a.get('strike')
         expiry = a.get('expiry')
@@ -9922,32 +9674,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
         canonical_underlying = _canon_symbol(
             underlying, underlying_alias_map)
-        series_key = (a_cat, canonical_underlying, strike, expiry)
-        if series_key not in _prior_put_series_state:
-            assign_qty_series = sum(
-                abs(int(safe_float(t.get('quantity'))))
-                for t in trades
-                if t.get('assetCategory') == a_cat
-                and t.get('transactionType') == 'BookTrade'
-                and t.get('buySell') == 'BUY'
-                and t.get('strike') == strike
-                and t.get('expiry') == expiry
-                and t.get('putCall') == 'P'
-                and _symbols_equivalent(
-                    t.get('underlyingSymbol', ''), underlying,
-                    underlying_alias_map)
-                and abs(safe_float(t.get('fifoPnlRealized'))) < 0.01
-            )
-            # Nur geladene Verkäufe: Rekonstruierte Eröffnungen wurden erst
-            # im Steuerjahr geschlossen.
-            _prior_put_series_state[series_key] = _get_open_option_sells(
-                loaded_trades, a_cat, strike, expiry, 'P', assign_qty_series,
-                underlying=underlying, alias_map=underlying_alias_map,
-                assignment_matches=_assignment_fifo_matches)
-
-        originals_state = _prior_put_series_state[series_key]
-        if not originals_state:
-            # Kein Original-SELL auffindbar (fehlendes/lueckenhaftes History-XML,
+        matches = assignment_matches.get(id(a), [])
+        missing_qty = _assignment_quantity_without_sale(a_qty, matches)
+        if missing_qty:
+            # Original-SELL fehlt ganz oder teilweise (fehlendes/lueckenhaftes History-XML,
             # Terms-aendernder Split zwischen Sell und Andienung): NICHT still
             # ueberspringen, WENN ein daraus entstandenes Aktien-Lot im Steuerjahr
             # geschlossen wurde: Dann bliebe die Praemie in dessen Kostenbasis
@@ -9976,16 +9706,16 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     'strike': strike,
                     'expiry': expiry,
                     'putCall': 'P',
-                    'quantity': a_qty,
+                    'quantity': missing_qty,
                     'dateTime': a.get('dateTime', a.get('tradeDate', '')),
                     'type': 'cross_year',
                 })
+        if not matches:
             continue
 
         premium_raw, commission_raw, fx_weighted, premium_eur, sells_consumed, consumed_qty = \
-            _consume_open_sells_fifo(
-                originals_state, a_qty, mult, base_currency, usd_to_eur_rates,
-                assignment=a)
+            _consume_assignment_fifo_matches(
+                matches, mult, base_currency, usd_to_eur_rates)
 
         if consumed_qty == 0 or premium_raw == 0:
             continue
@@ -12619,7 +12349,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
              'isin': (row.get('isin') or '').strip(),
              # None: Feld nicht im Export, 0 wäre eine falsche Auszugszahl.
              'realized': (safe_float(row['totalRealizedPnl'], 0.0)
-                          if row.get('totalRealizedPnl') else None)}
+                          if row.get('totalRealizedPnl') else None),
+             **{side: (sum(safe_float(row.get(f'realized{term}{word}'), 0.0)
+                           for term in ('ST', 'LT'))
+                       if all(row.get(f'realized{term}{word}')
+                              for term in ('ST', 'LT')) else None)
+                for side, word in (('gain', 'Profit'), ('loss', 'Loss'))}}
             for row in load_csv(summary_path)
         ] if (os.path.exists(summary_path)
               and statement_summary_section != 'missing') else [],

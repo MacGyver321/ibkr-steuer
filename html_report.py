@@ -11,6 +11,17 @@ from html import escape
 
 from calculate_tax_report import fmt_de, safe_float
 
+# Anlage KAP nach dem Wortlaut des Formulars, ohne „In den Zeilen 18 und 19
+# enthaltene“.
+LINE_TITLES = {
+    '19': 'Ausländische Kapitalerträge',
+    '20': 'Gewinne aus Aktienveräußerungen',
+    '21': 'Einkünfte aus Stillhalterprämien und Gewinne aus Termingeschäften',
+    '22': 'Verluste ohne Verluste aus der Veräußerung von Aktien',
+    '23': 'Verluste aus der Veräußerung von Aktien',
+    '24': 'Verluste aus Termingeschäften',
+}
+
 # IBKR-Codes am Trade, die erklären, wie eine Position endete.
 CLOSE_REASONS = (('A', 'Andienung'), ('Ex', 'Ausübung'), ('Ep', 'Verfall'))
 OPTION_CATEGORIES = ('OPT', 'FOP', 'FSFOP', 'WAR')
@@ -296,15 +307,14 @@ def _form_table(context):
     old = final['form_until_2024'] or {}
     rows = [
         ('7', 'Kapitalerträge mit inländischem Steuerabzug', final['zeile_7'], True),
-        ('19', 'Ausländische Kapitalerträge' + partial,
+        ('19', LINE_TITLES['19'] + partial,
          old.get('zeile_19', final['zeile_19']), False),
-        ('20', 'Darin enthaltene Aktiengewinne', final['zeile_20'], False),
-        ('21', 'Darin enthaltene Einkünfte aus Stillhalterprämien und Gewinne '
-         'aus Termingeschäften', old.get('zeile_21', 0), not old),
-        ('22', 'Darin enthaltene Verluste ohne Aktien' + partial,
+        ('20', LINE_TITLES['20'], final['zeile_20'], False),
+        ('21', LINE_TITLES['21'], old.get('zeile_21', 0), not old),
+        ('22', LINE_TITLES['22'] + partial,
          old.get('zeile_22', final['zeile_22']), False),
-        ('23', 'Darin enthaltene Aktienverluste', final['zeile_23'], False),
-        ('24', 'Verluste aus Termingeschäften, in Zeile 19 nicht enthalten',
+        ('23', LINE_TITLES['23'], final['zeile_23'], False),
+        ('24', LINE_TITLES['24'] + ', in Zeile 19 nicht enthalten',
          old.get('zeile_24', 0), not old),
         ('37', 'Kapitalertragsteuer', final['zeile_37'], True),
         ('38', 'Solidaritätszuschlag', final['zeile_38'], True),

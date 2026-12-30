@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import calculate_tax_report  # noqa: E402
+import line_bridge  # noqa: E402
 import statement_bridge  # noqa: E402
 import ui_model  # noqa: E402
 from test_app_ui import assert_no_exception, make_dataset, make_xml, run_app  # noqa: E402
@@ -90,14 +91,15 @@ def test_bridge_leads_from_the_statement_to_the_form():
                        'Vermögenswerte)', '187,00')
     assert dict(rows)['Dividenden'] == '9,00'
     # 1000 USD zu 0,8 gekauft, von IBKR aber mit 0,9 umgerechnet: +100 EUR.
-    daily, = [amount for label, amount in rows if label.startswith('Umrechnung')]
+    daily, = [amount for label, amount in rows if label.startswith('Währungsumrechnung')]
     assert daily == '100,00'
-    assert 'mit dem Wechselkurs des jeweiligen Handelstags' in report['tax_office']
+    assert '(§ 20 Abs. 4 Satz 1 EStG)' in report['tax_office']
     assert 'steht in der Spalte „Korrektur EUR“' in report['tax_office']
     assert '>0,80000</td>' in report['tax_office']  # Spalte „Wechselkurs“
     assert 'umgerechnet mit 0,' not in report['tax_office']
     # Die Schuldtilgung (+4) zählt ohne geänderten Schalter nicht.
-    assert dict(rows)['Fremdwährung: abweichend vom Kontoauszug angesetzt'] == '-4,00'
+    assert dict(rows)['Fremdwährungsgewinne und -verluste: abweichend vom '
+                      'Kontoauszug angesetzt'] == '-4,00'
     assert rows[-1] == ('Anlage KAP, Zeile 19', '292,00')
     assert report['unexplained'] == [] and 'Übrige' not in report['tax_office']
 
@@ -179,24 +181,24 @@ def test_total_of_several_exports_of_a_year_is_added():
 SCENARIOS = (
     ('test_prior_year_transaction_tax',
      'test_tax_of_the_purchase_year_reduces_the_gain_of_the_sale',
-     'Transaktionssteuern', -9.0),
+     'Anschaffungsnebenkosten', -9.0),
     ('test_cross_year_call_short', 'test_fund_is_corrected_in_kap_inv',
-     'Investmentfonds', -559.2),
+     'Investmenterträge', -559.2),
     ('test_kap_inv_put_roc_basis',
-     'test_cross_year_qdte_uses_the_same_full_basis', 'Investmentfonds', 395.87),
+     'test_cross_year_qdte_uses_the_same_full_basis', 'Investmenterträge', 395.87),
     ('test_stock_split_assignments',
      'test_anlage_so_cross_year_partial_sale_uses_full_assignment',
-     'Physische Edelmetalle', -600.0),
+     'Private Veräußerungsgeschäfte', -600.0),
     ('test_qyld_and_special_products',
      'test_put_premium_turns_gain_into_loss_in_the_bucket_of_the_product',
      '', None),
     ('test_option_transfers', 'test_buyback_in_following_year',
-     'Prämien übertragener Optionen', -474.05),
+     'Stillhalterprämien bei Depotübertrag', -474.05),
     ('test_cross_year_series',
      'test_future_option_assignments_correct_only_embedded_future_pnl', '', None),
     ('test_cross_year_series',
      'test_cross_year_future_assignment_corrects_only_current_close',
-     'Prämien angedienter Optionen', -200.0),
+     'Stillhalterprämien bei Andienung', -200.0),
 )
 
 
@@ -213,12 +215,14 @@ def _statement_rows(folder, report):
                 'isin': (trade.get('isin') or '').strip(),
                 'realized': float(trade.get('fifoPnlRealized') or 0)
                 * float(trade.get('fxRateToBase') or 1)})
+    for row in rows:
+        row.update(gain=max(row['realized'], 0), loss=min(row['realized'], 0))
     return rows
 
 
 def _bridges_of_scenario(module, name):
     """Alle Überleitungen, die ein vorhandenes Rechenbeispiel ergibt."""
-    found = []
+    found, lines = [], []
     original = calculate_tax_report.calculate_tax
 
     def calculate(folder, *args, **options):
@@ -228,6 +232,11 @@ def _bridges_of_scenario(module, name):
             toggles = {'zufluss': zufluss, 'invstg': invstg, 'tageskurs': tageskurs}
             found.append((toggles, statement_bridge.build_bridge(
                 shown, ui_model.build_final_values(shown, toggles), toggles)))
+            for years in ((), (report['tax_year'],)):  # Formular neu und alt
+                with mock.patch.object(ui_model, 'YEARS_WITH_LINE_24', years):
+                    final = ui_model.build_final_values(shown, toggles)
+                lines.append((toggles, line_bridge.build_line_bridges(
+                    shown, final, toggles)))
         return report
 
     loaded = importlib.import_module(module)
@@ -246,14 +255,18 @@ def _bridges_of_scenario(module, name):
         else:
             getattr(loaded, name)()
     assert found, (module, name)
-    return found
+    return found, lines
 
 
 def test_every_correction_of_the_calculation_has_an_item():
     for module, name, label, amount in SCENARIOS:
-        bridges = _bridges_of_scenario(module, name)
+        bridges, lines = _bridges_of_scenario(module, name)
         for toggles, bridge in bridges:
             assert statement_bridge.is_explained(bridge), (name, toggles, bridge)
+        for toggles, by_line in lines:
+            for line, bridge in by_line.items():
+                assert statement_bridge.is_explained(bridge), (
+                    name, toggles, line, bridge)
         if label:
             shown = [step[1] for toggles, bridge in bridges
                      for step in bridge['steps'] if step[0].startswith(label)]

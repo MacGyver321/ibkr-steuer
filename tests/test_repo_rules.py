@@ -10,7 +10,7 @@ EM_DASH = '\u2014'
 UI_MODULES = ('app.py', 'ui_model.py', 'tax_preview.py', 'html_report.py',
               'tax_office_report.py', 'statement_bridge.py',
               'assignment_history.py',
-              'currency_report.py')
+              'currency_report.py', 'line_bridge.py')
 # Hier erreichen nur die Texte von Ausnahmen die Oberfläche; Konsolenausgaben
 # unterdrückt die App.
 CORE_MODULES = ('calculate_tax_report.py', 'extract_ibkr_data.py',

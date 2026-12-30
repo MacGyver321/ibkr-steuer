@@ -204,6 +204,7 @@ details.kind > summary { font-size:15px; background:var(--soft); border:0;
   .contract { break-after:avoid; } p { font-size:9pt; margin-bottom:5px; max-width:none; }
   h2 + p, .hint { break-after:avoid; } .hint { font-size:8pt; }
   td, th { font-size:8.5pt; padding:2px 6px; } .source { font-size:7.5pt; }
+  .whole { break-inside:avoid; }
   .trades { min-width:0; }
   .trades td, .trades th { font-size:7pt; line-height:1.3; padding:1px 4px; }
   .trades .contract td { padding-top:2px; }

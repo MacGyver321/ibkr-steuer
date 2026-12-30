@@ -217,7 +217,7 @@ def test_stock_of_a_prior_assignment_loses_the_premium_of_its_own_sale():
         assert round(_form(report)['topf_1'], 2) == 500
 
 
-def test_sale_missing_in_the_export_falls_back_to_the_loaded_one():
+def test_sale_missing_in_the_export_takes_no_other_premium():
     """Nennt das Lot eines Vorjahres einen nicht geladenen Verkauf."""
     prior = (_sale('2', '2024-03-04 10:00:00', 1, 5)
              + _assigned('3', '2024-03-10 10:00:00', 1,
@@ -227,4 +227,4 @@ def test_sale_missing_in_the_export_falls_back_to_the_loaded_one():
         'Trade', '7', 'SELL', 'C', sold, -100, 45, 999) + _stock(
         'Lot', 'S3', 'SELL', '', sold, 100, 35.01, 999,
         extra='openDateTime="2024-03-10 10:00:00" '))
-    assert round(report['audit']['cross_year_put_total'], 2) == 499
+    assert report['audit']['cross_year_put_total'] == 0

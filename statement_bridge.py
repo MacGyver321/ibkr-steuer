@@ -12,6 +12,30 @@ from calculate_tax_report import safe_float
 ROUNDING_LIMIT = 0.05
 PERFORMANCE = 'Übersicht zur realisierten und unrealisierten Performance'
 
+# Bezeichnungen der Posten, gemeinsam mit der Überleitung je Formularzeile.
+FUNDS = 'Investmenterträge: stehen in der Anlage KAP-INV'
+PRIVATE_SALES = ('Private Veräußerungsgeschäfte (Edelmetalle): stehen in der '
+                 'Anlage SO')
+PRIOR_PREMIUMS = 'Stillhalterprämien, Zufluss bereits im Vorjahr'
+ASSIGNMENT = ('Stillhalterprämien bei Andienung: getrennt von der Aktie '
+              'angesetzt (§ 20 Abs. 1 Nr. 11 EStG)')
+TRANSFER = ('Stillhalterprämien bei Depotübertrag: beim abgebenden Konto '
+            'angesetzt')
+DAILY_RATE = ('Währungsumrechnung zum Zeitpunkt der Anschaffung und der '
+              'Veräußerung (§ 20 Abs. 4 Satz 1 EStG)')
+CURRENCY = ('Fremdwährungsgewinne und -verluste: abweichend vom Kontoauszug '
+            'angesetzt')
+PURCHASE_TAX = 'Anschaffungsnebenkosten: Transaktionssteuer beim Kauf'
+
+
+def open_premiums_label(audit):
+    """Posten der Prämien, deren Option im Steuerjahr nicht geschlossen wurde."""
+    has_transfers = any(row.get('transferred_quantity')
+                        for row in audit['zufluss_details'])
+    return ('Stillhalterprämien aus noch offenen'
+            + (' oder übertragenen' if has_transfers else '')
+            + ' Optionen, Zufluss im Steuerjahr')
+
 
 def statement_total(report):
     """Realisiertes Ergebnis laut IBKR, None ohne vollständige Sektion.
@@ -76,40 +100,31 @@ def build_bridge(report, final, toggles):
     private_sale_isins = set(report['anlage_so'].get('by_isin') or ())
     pools = ['Topf1', 'Topf2'] + ([] if toggles.get('invstg') else ['KAP-INV'])
     corrections = _row_corrections(report, pools)
-    has_transfers = any(row.get('transferred_quantity')
-                        for row in audit['zufluss_details'])
     prior_premiums = (final['zufluss_shift']
                       - max(audit['prior_zufluss_correction_eur'], 0))
     currency = final['fx_gain'] + final['fx_loss'] - _realized(
         report, lambda row: row['category'] == 'CASH')
     steps = [
-        ('Investmentfonds: stehen in der Anlage KAP-INV',
+        (FUNDS,
          -_realized(report, lambda row: row['isin'] in fund_isins),
          PERFORMANCE),
-        ('Physische Edelmetalle: stehen in der Anlage SO',
+        (PRIVATE_SALES,
          -_realized(report, lambda row: row['isin'] in private_sale_isins),
          PERFORMANCE),
         ('Dividenden' + (', ohne Ausschüttungen der Fonds' if fund_isins else ''),
          final['dividends'], 'Dividenden'),
         ('Habenzinsen und Zinserträge', final['interest'], 'Zinsen'),
-        ('Prämien verkaufter Optionen, die am Ende noch offen waren' + (
-            ' oder übertragen wurden' if has_transfers else ''),
-         audit['zufluss_premium_eur'], 'Offene Positionen'),
-        ('Prämien, die schon im Jahr des Optionsverkaufs zu versteuern waren',
-         prior_premiums, 'Kontoauszug des Vorjahres'),
-        ('Prämien angedienter Optionen: getrennt angesetzt, nicht mit der '
-         'Aktie verrechnet',
+        (open_premiums_label(audit), audit['zufluss_premium_eur'], 'Offene Positionen'),
+        (PRIOR_PREMIUMS, prior_premiums, 'Kontoauszug des Vorjahres'),
+        (ASSIGNMENT,
          audit['stillhalter_premium_eur'] + corrections['assignment'],
          'Transaktionen, Code A'),
-        ('Prämien übertragener Optionen: beim abgebenden Konto angesetzt',
-         corrections['transfer'], 'Transfers'),
-        ('Umrechnung von Kauf und Verkauf mit dem Wechselkurs des '
-         'jeweiligen Handelstags', _daily_rate_adjustment(report, toggles, pools),
+        (TRANSFER, corrections['transfer'], 'Transfers'),
+        (DAILY_RATE, _daily_rate_adjustment(report, toggles, pools),
          'nicht enthalten'),
-        ('Fremdwährung: abweichend vom Kontoauszug angesetzt', currency,
+        (CURRENCY, currency,
          f'{PERFORMANCE}, Devisen'),
-        ('Transaktionssteuern beim Kauf, beim Verkauf abgezogen',
-         corrections['tax'],
+        (PURCHASE_TAX, corrections['tax'],
          'Transaktionsgebühren'),
     ]
     steps = [(label, round(amount, 2), source)
