@@ -70,6 +70,7 @@ def _final(**values):
         'zeile_38', 'quellensteuer', 'topf_1', 'topf_2', 'stocks_gain',
         'stocks_loss', 'dividends', 'interest', 'options_gain', 'options_loss',
         'stillhalter_gain', 'stillhalter_loss', 'termin_gain', 'termin_loss',
+        'tbill_gain', 'tbill_loss',
         'funds_gain', 'funds_loss', 'derivatives_open', 'fx_loss'), 0), 'fx_gain': 1.0,
         'form_until_2024': None, 'fx_incomplete': False, **values}
 

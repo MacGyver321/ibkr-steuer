@@ -121,6 +121,7 @@ CASH_REPORT_GROUPS = {
 }
 FUNDS_GAPS_CSV = 'funds_gaps.csv'
 PRIOR_TRANSACTION_TAXES_CSV = 'prior_transaction_taxes.csv'
+PRIOR_CLOSED_LOTS_CSV = 'prior_closed_lots.csv'
 
 
 def funds_gap(stmt, base_currency):
@@ -631,8 +632,8 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
     The latest end date is the tax year. Its exports (one or several without
     overlap) supply every section. Earlier years supply only what a closing in
     the tax year refers to: trades, corporate actions, option transfers,
-    transaction taxes, exchange rates and the currency ledger. ``other_rates`` and
-    ``other_put_assignments`` come from the other exports of the upload.
+    transaction taxes with the lots sold before, exchange rates and the currency
+    ledger. ``other_rates`` and ``other_put_assignments`` come from the other exports of the upload.
     """
     exports = order_exports(exports)
     year, base = exports[-1]['to_date'][:4], exports[-1]['currency']
@@ -658,6 +659,9 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'trades.csv': [r for trades, _ in executed for r in trades],
         'closed_lots.csv': [
             r for _, lots in executed[:len(current)] for r in lots],
+        # Kept apart: only the transaction tax of an earlier year reads them.
+        PRIOR_CLOSED_LOTS_CSV: [
+            r for _, lots in executed[len(current):] for r in lots],
         'statement_of_funds.csv': section('StmtFunds'),
         PRIOR_TRANSACTION_TAXES_CSV: [
             r for e in history for r in _transaction_taxes(e, base)],

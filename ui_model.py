@@ -37,9 +37,9 @@ from etf_classification import (
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 52  # Erstattete deutsche Steuer mindert Zeile 37 und 38.
+SCHEMA_VERSION = 54  # Prüffälle zur Kaufsteuer aus Vorjahren ergänzt.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 32  # Aufstellung mit Multiplikator statt Hinweisspalte.
+VIEW_SCHEMA_VERSION = 34  # Geschäfte je Wertpapier zeitlich geordnet.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -662,7 +662,8 @@ def build_final_values(report, toggles):
     parts = {
         key: split[key] + (split[f'{key}_adj'] if tageskurs_on else 0)
         for key in ('stillhalter_gain', 'stillhalter_loss',
-                    'termin_gain', 'termin_loss')}
+                    'termin_gain', 'termin_loss',
+                    'tbill_gain', 'tbill_loss')}
     parts['stillhalter_gain'] += zufluss_shift
     # Bis 2024 standen Verluste aus Termingeschäften allein in Zeile 24 und
     # waren in den Zeilen 19 und 22 nicht enthalten.
@@ -1274,7 +1275,10 @@ def form_until_2024_lines(final):
 def _form_until_2024_notices(report):
     """Hinweis auf die abweichenden Formularzeilen der Jahre 2021 bis 2024."""
     year, split = report['tax_year'], report['derivative_split']
-    if year not in YEARS_WITH_LINE_24 or not any(split.values()):
+    # T-Bills sind keine Termingeschäfte und berühren beide Zeilen nicht.
+    has_derivatives = any(
+        value for key, value in split.items() if not key.startswith('tbill_'))
+    if year not in YEARS_WITH_LINE_24 or not has_derivatives:
         return []
     notices = [_notice(
         'form_until_2024', 'transparenz', 'normal',
@@ -1813,6 +1817,27 @@ def collect_notices(report, context=None):
                 for reason, count in sorted(
                     ttax_reasons.items(), key=lambda kv: (-kv[1], kv[0]))
             ) + ". Einzelbuchungen im Bereich Rechenwege."
+            prior = [item for item in transaction_tax['details']
+                     if item.get('prior_year')
+                     and item.get('status') == 'unmatched']
+            if prior:
+                reason_text += (
+                    f" {len(prior)} TTAX-Buchung(en) aus einem Vorjahr: "
+                    "Kaufsteuer eines im Steuerjahr verkauften Wertpapiers. "
+                    "Sie mindert den Gewinn nur, soweit die verkauften Stücke "
+                    "aus dem besteuerten Kauf stammen.")
+            if any(item['reason'] == 'closed_lot_abdeckung_unvollstaendig'
+                   for item in prior):
+                reason_text += (
+                    " Stammen verkaufte Stücke aus einem Jahr, dessen Export "
+                    "fehlt, diese XML mit hochladen.")
+            unconverted = [
+                calculate_tax_report.transaction_tax_amount_text(item)
+                for item in prior if item.get('unconverted_currency')]
+            if unconverted:
+                reason_text += (
+                    " Ohne Wechselkurs und deshalb nicht im Saldo: "
+                    f"{'; '.join(unconverted)}.")
         notices.append(_notice(
             'unhandled_activity_codes', 'prueffall', 'normal',
             'Cash-Buchungen ohne automatische Zuordnung',

@@ -6609,6 +6609,9 @@ TRANSACTION_TAX_STATUS_LABELS = {
 TRANSACTION_TAX_REASON_LABELS = {
     'split_verhaeltnis_fehlt': (
         'Aktiensplit zwischen Kauf und Verkauf ohne belegtes Verhältnis'),
+    'kontraktnummer_gewechselt': (
+        'Kauf und Verkauf unter verschiedenen Kontraktnummern ohne belegten '
+        'Aktiensplit'),
     'wechselkurs_fehlt': 'kein Wechselkurs für den Tag der Vorjahresbuchung',
     'kein_eindeutiger_trade': (
         'kein Trade mit gleicher Kontraktnummer am Buchungstag'),
@@ -6645,6 +6648,14 @@ TRANSACTION_TAX_REASON_LABELS = {
 
 def get_transaction_tax_status_label(status):
     return TRANSACTION_TAX_STATUS_LABELS.get(status, status or '')
+
+
+def transaction_tax_amount_text(item):
+    """Betrag einer TTAX-Buchung mit Währung, ohne Wechselkurs im Original."""
+    if item.get('unconverted_currency'):
+        return (f"{fmt_de(item['unconverted_amount'])} "
+                f"{item['unconverted_currency']}")
+    return f"{fmt_de(safe_float(item.get('amount_eur'), 0.0))} EUR"
 
 
 def get_transaction_tax_reason_label(reason):
@@ -6917,8 +6928,8 @@ def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
     Mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot
     mengenproportional (``_transaction_tax_split_close_targets``). Ohne diesen
     Nachweis bleibt die TTAX-Zuordnung bewusst ein Prueffall.
-    ``first_year`` laesst Schliessungen davor aus: Lots der Vorjahre werden
-    nicht eingelesen.
+    ``first_year`` laesst Schliessungen davor aus: ``closed_lots`` enthaelt
+    nur die Lots des Steuerjahres.
     """
     open_date = parse_date(
         open_trade.get('dateTime') or open_trade.get('tradeDate')
@@ -6989,13 +7000,15 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
                                   closed_lots, tax_year, base_currency,
                                   usd_to_eur_rates, eligible_trade,
                                   lot_consumed, trade_tx_ids,
-                                  is_prior_year=False):
+                                  prior_lots=None):
     """Wirkung eines TTAX-Anteils auf genau einen Trade (Fill).
 
     Wendet NICHTS an: Der Aufrufer uebernimmt alle Fills eines Events
     gemeinsam oder verwirft das Event als Prueffall. ``lot_consumed`` ist der
     geteilte Lot-Konsum aller Fills eines Events (Teilausfuehrungen derselben
-    Sekunde duerfen ein Lot nicht doppelt beanspruchen).
+    Sekunde duerfen ein Lot nicht doppelt beanspruchen). ``prior_lots`` sind
+    bei einer Vorjahresbuchung die Lots der Vorjahre, sonst None: Schon frueher
+    verkaufte Stuecke zaehlen im Steuerjahr nicht noch einmal.
 
     Returns dict: ``reason`` (Prueffall-Code oder None), ``kind`` in
     ('embedded', 'historical_close', 'close', 'open'), EUR-Betraege
@@ -7070,10 +7083,12 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
         return result
 
     result['kind'] = 'open'
-    open_lots = sorted(
-        _transaction_tax_open_lots(trade, closed_lots, trade_tx_ids),
-        key=lambda lot: lot.get('reportDate') or lot.get('dateTime') or '',
-    )
+    open_lots = _transaction_tax_open_lots(trade, closed_lots, trade_tx_ids)
+    if open_lots and prior_lots:
+        open_lots += _transaction_tax_open_lots(
+            trade, prior_lots, trade_tx_ids)
+    open_lots.sort(
+        key=lambda lot: lot.get('reportDate') or lot.get('dateTime') or '')
     remaining_quantity = open_quantity
     for lot in open_lots:
         # Das Lot zaehlt Stuecke nach einem Split, die Eroeffnung davor.
@@ -7117,7 +7132,7 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
     if (remaining_quantity > epsilon
             and _transaction_tax_has_uncovered_close(
                 trade, trades, closed_lots, tax_year, trade_tx_ids,
-                first_year=tax_year if is_prior_year else None)):
+                first_year=None if prior_lots is None else tax_year)):
         # Ohne jede Lot-Zeile ist die Ursache eine Flex-Query-Konfiguration
         # (Trades ohne "Closed Lots"), nicht ein einzelnes fehlendes Lot.
         result['reason'] = (
@@ -7144,8 +7159,19 @@ def _transaction_tax_event_status(outcomes, applied_eur, deferred_eur,
     return 'applied_to_close'
 
 
+def _transaction_tax_has_linked_lot(openings, closed_lots):
+    """Nennt ein Lot die ID einer dieser Eroeffnungen, egal unter welcher conid?"""
+    opening_ids = {str(trade.get('transactionID') or '').strip()
+                   for trade in openings} - {''}
+    return any(_transaction_tax_lot_opening_id(lot) in opening_ids
+               for lot in closed_lots)
+
+
 def _transaction_tax_is_sold_in(row, trades, closed_lots, tax_year):
-    """Wird das Instrument einer TTAX-Buchung im Steuerjahr geschlossen?"""
+    """Betrifft eine TTAX-Buchung einen Verkauf im Steuerjahr?"""
+    if _transaction_tax_has_linked_lot(
+            _transaction_tax_trade_candidates(row, trades), closed_lots):
+        return True
     field = next((name for name in ('conid', 'isin', 'symbol')
                   if str(row.get(name) or '').strip()), None)
     if not field:
@@ -7164,7 +7190,7 @@ def _transaction_tax_is_sold_in(row, trades, closed_lots, tax_year):
 
 def _collect_transaction_tax_adjustments(
         funds, trades, closed_lots, tax_year, base_currency,
-        usd_to_eur_rates, eligible_trade=None, prior_funds=()):
+        usd_to_eur_rates, eligible_trade=None, prior_funds=(), prior_lots=()):
     """Ermittelt TTAX-Korrekturen ohne unsichere Pauschalzuordnung.
 
     Returns ``(adjustments, resolved_oids, audit)``. ``adjustments`` ist nach
@@ -7178,7 +7204,8 @@ def _collect_transaction_tax_adjustments(
 
     ``prior_funds``: TTAX-Buchungen der Vorjahre. Von ihnen zaehlt nur der
     Anteil der im Steuerjahr verkauften Stuecke. Ob der Rest frueher verkauft
-    wurde oder noch offen ist, bleibt ohne Aussage.
+    wurde oder noch offen ist, bleibt ohne Aussage. ``prior_lots``: Lots der
+    Vorjahre, nur fuer diese Buchungen.
     """
     prior_rows = [row for row in prior_funds
                   if _transaction_tax_is_sold_in(
@@ -7236,6 +7263,10 @@ def _collect_transaction_tax_adjustments(
             if not is_prior_year:
                 raise
             add_unmatched(row, 0.0, 'wechselkurs_fehlt')
+            # Ohne Kurs steht der Betrag nicht im Saldo, aber im Prueffall.
+            details[-1].update(
+                unconverted_amount=safe_float(row.get('amount'), 0.0),
+                unconverted_currency=row.get('currency') or source_base)
             continue
         candidates = _transaction_tax_trade_candidates(row, trades)
         if not candidates:
@@ -7258,7 +7289,8 @@ def _collect_transaction_tax_adjustments(
             outcome = _transaction_tax_fill_outcome(
                 trade, share, amount_eur, trades, closed_lots, tax_year,
                 base_currency, usd_to_eur_rates, eligible_trade,
-                lot_consumed, trade_tx_ids, is_prior_year)
+                lot_consumed, trade_tx_ids,
+                prior_lots if is_prior_year else None)
             if outcome['reason']:
                 failure = outcome['reason']
                 break
@@ -7269,6 +7301,15 @@ def _collect_transaction_tax_adjustments(
             add_unmatched(row, amount_eur, failure, len(fills))
             continue
         if is_prior_year:
+            bought = [trade for (trade, _), outcome in zip(fills, outcomes)
+                      if outcome['kind'] == 'open']
+            # Ein Lot nennt den Kauf, wurde aber nicht verbraucht: andere conid.
+            if _transaction_tax_has_linked_lot(
+                    bought, [lot for lot in closed_lots
+                             if id(lot) not in lot_consumed]):
+                add_unmatched(row, amount_eur, 'kontraktnummer_gewechselt',
+                              len(fills))
+                continue
             if not any(outcome['adjustments'] for outcome in outcomes):
                 continue
             for outcome in outcomes:
@@ -7365,13 +7406,16 @@ def open_premium_text(detail):
 def derivative_kind(row):
     """Einordnung für die Formulare bis 2024: 'stillhalter' oder 'termin'.
 
-    'offen' heißt: Option, deren Seite nicht belegt ist. '' ist kein
-    Termingeschäft, auch der Optionsschein nicht (BMF-Schreiben vom
-    03.06.2021).
+    'offen' heißt: Option, deren Seite nicht belegt ist. 'tbill' ist kein
+    Termingeschäft, hat in der Aufstellung aber einen eigenen Abschnitt; die
+    Formularzeilen ändert das nicht. '' ist ebenfalls kein Termingeschäft,
+    auch der Optionsschein nicht (BMF-Schreiben vom 03.06.2021).
     """
     category = row.get('assetCategory')
     if category in ('FUT', 'CFD'):
         return 'termin'
+    if category == 'BILL':
+        return 'tbill'
     if category not in ('OPT', 'FOP', 'FSFOP'):
         return ''
     return {'short': 'stillhalter', 'long': 'termin', '': 'offen'}[
@@ -7865,12 +7909,17 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     prior_transaction_taxes, _ = _dedupe_funds(load_csv(
         os.path.join(ib_tax_dir, 'prior_transaction_taxes.csv')))
+    # Lots der Vorjahre dienen nur der Kaufsteuer und bleiben deshalb getrennt.
+    prior_closed_lots = load_csv(
+        os.path.join(ib_tax_dir, 'prior_closed_lots.csv'))
+    _annotate_lot_split_factors(prior_closed_lots, stock_split_index)
     transaction_tax_adjustments, transaction_tax_resolved_oids, \
         transaction_tax_audit = _collect_transaction_tax_adjustments(
             funds, trades, _alias_closed_lots, tax_year, base_currency,
             usd_to_eur_rates,
             eligible_trade=_transaction_tax_trade_is_eligible,
             prior_funds=prior_transaction_taxes,
+            prior_lots=prior_closed_lots,
         )
     transaction_tax_target_trade_oids = set(transaction_tax_adjustments)
     openings_by_close = _openings_by_close(_alias_closed_lots, trades)
@@ -7901,6 +7950,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         'termin_gain': 0.0, 'termin_loss': 0.0,
         'stillhalter_gain_adj': 0.0, 'stillhalter_loss_adj': 0.0,
         'termin_gain_adj': 0.0, 'termin_loss_adj': 0.0, 'offen': 0.0,
+        # Kein Termingeschäft, nur für den eigenen Abschnitt der Aufstellung.
+        'tbill_gain': 0.0, 'tbill_loss': 0.0,
+        'tbill_gain_adj': 0.0, 'tbill_loss_adj': 0.0,
     }
 
     def add_derivative(kind, gain, loss, suffix=''):
@@ -10531,6 +10583,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # bei einem Verkauf. tbill_maturity_pnl_base_by_isin (Basiswährung) geht
     # unten in pnl_by_isin, damit der BILL-Differenzpfad nicht doppelt bucht.
     tbill_maturity_pnl_base_by_isin = defaultdict(float)
+    tbill_openings = _openings_by_close(tbill_maturity_lots, trades)
     tbill_maturity_events = {}
     for lot in tbill_maturity_lots:
         event = tbill_maturity_events.setdefault(lot['closingTransactionID'], {
@@ -10582,6 +10635,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'strike': '', 'expiry': '', 'putCall': '', 'multiplier': '',
             'underlyingSymbol': lot.get('underlyingSymbol', ''),
             'source': 'tbill_maturity',
+            # Nur Nachweis, wie bei den Schließungen aus den Trades.
+            'openings': tbill_openings.get(lot['closingTransactionID'], []),
         })
     if tbill_maturity_events:
         print(f"T-Bill-Rückzahlungen: {len(tbill_maturity_events)} Fälligkeit(en) "
@@ -10740,6 +10795,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         options_gain += diff_eur
                     else:
                         options_loss += diff_eur
+                    add_derivative(derivative_kind({'assetCategory': asset}),
+                                   max(diff_eur, 0.0), min(diff_eur, 0.0))
                     add_topf2_detail(TOPF2_CAT_LABELS.get(asset, asset), diff_eur)
                     added_from_summary += 1
                     debug_rows.append({

@@ -170,6 +170,52 @@ class TbillMaturityTax(unittest.TestCase):
         # Fälligkeitstag, nicht der ET-Vorabend der DETAIL-Zeile.
         self.assertEqual(row['dateTime'], '2025-06-02')
 
+    def test_maturity_knows_its_purchases_for_the_report(self):
+        report, _ = calculate()
+        row = next(r for r in report['trade_details']
+                   if r['source'] == 'tbill_maturity')
+        self.assertEqual(
+            [(item['dateTime'], item['buySell'], item['quantity'],
+              item['tradePrice'], item['fxRateToBase'])
+             for item in row['openings']],
+            [('2025-01-02 10:00:00', 'BUY', 6000.0, 98.0, '1.0'),
+             ('2025-02-03 10:00:00', 'BUY', 4000.0, 98.0, '0.95')])
+
+    def test_purchase_outside_the_exports_is_named_without_a_price(self):
+        report, _ = calculate(trades=[])
+        row = next(r for r in report['trade_details']
+                   if r['source'] == 'tbill_maturity')
+        self.assertEqual([item['tradePrice'] for item in row['openings']],
+                         [None, None])
+
+    def test_gain_and_loss_are_known_apart_from_other_investments(self):
+        for toggles, expected in ((None, (0, CORRECT_EUR)),
+                                  ({'tageskurs': False}, (IBKR_EUR, 0))):
+            with self.subTest(toggles=toggles):
+                _, final = calculate(toggles=toggles)
+                self.assertAlmostEqual(final['tbill_gain'], expected[0])
+                self.assertAlmostEqual(final['tbill_loss'], expected[1])
+
+    def test_result_from_the_summary_counts_as_treasury_bill_too(self):
+        complete = _maturity
+
+        def without_cost(*args, **kwargs):
+            rows = complete(*args, **kwargs)
+            return rows[:-1] + [dict(rows[-1], costBasis='')]
+        for base in ('EUR', 'USD'):
+            with self.subTest(base=base), patch(
+                    f'{__name__}._maturity', without_cost):
+                report, final = calculate(base=base)
+                rows = [r for r in report['trade_details']
+                        if r['assetCategory'] == 'BILL']
+                self.assertEqual([r['source'] for r in rows], ['pnl_summary'])
+                self.assertGreater(final['tbill_gain'], 0)
+                self.assertAlmostEqual(final['tbill_gain'], rows[0]['pnl_eur'])
+
+    def test_form_until_2024_has_no_notice_for_treasury_bills_alone(self):
+        report, _ = calculate()
+        self.assertNotIn('form_until_2024', notice_ids({**report, 'tax_year': 2024}))
+
     def test_tageskurs_off_keeps_ibkr_value(self):
         _, final = calculate(toggles={'tageskurs': False})
         self.assertAlmostEqual(final['zeile_19'], IBKR_EUR)

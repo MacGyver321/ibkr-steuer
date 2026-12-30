@@ -163,6 +163,34 @@ def test_options_without_a_known_side_do_not_mix_into_other_investments():
         ('Summe Übrige Kapitalanlagen', '10,00')]
 
 
+def test_treasury_bills_have_their_own_section_with_the_purchase():
+    title = 'T-Bills (US-Schatzwechsel)'
+    purchase = {'dateTime': '2025-01-02 10:00:00', 'buySell': 'BUY',
+                'quantity': 6000.0, 'tradePrice': 98.5, 'ibCommission': -5.0,
+                'fxRateToBase': 0.95, 'openClose': 'O', 'notes': '',
+                'derived': False}
+    bond = {'symbol': 'BND', 'assetCategory': 'BOND', 'source': 'trades',
+            'pnl_eur': 10.0}
+    html = _direct({'Topf2': [bond, {
+        'symbol': 'B1', 'assetCategory': 'BILL', 'source': 'tbill_maturity',
+        'currency': 'USD', 'dateTime': '2025-06-02', 'openClose': 'C',
+        'pnl_eur': 7.0, 'openings': [purchase]}]},
+        final=_final(options_gain=18.0, tbill_gain=7.0))
+    assert _closing_rows(html, title) == [
+        ('Gewinne', '7,00'), ('Verluste', '0,00'), (f'Summe {title}', '7,00')]
+    assert _closing_rows(html, 'Übrige Kapitalanlagen')[0] == ('Gewinne', '10,00')
+    bill, = [c for c in _contracts(html) if '|B1|' in c]
+    assert '|Kauf, Eröffnung|' in bill and '|98,50|' in bill and '|-5,00|' in bill
+    assert bill.index('Kauf, Eröffnung') < bill.index('Rückzahlung')
+    composition = html.split('id="zusammensetzung"')[1].split('</table>')[0]
+    row = re.search(r'<td>T-Bills.*?</tr>', composition).group()
+    assert '7,00' in row and '<td>19</td>' in row
+
+
+def test_without_treasury_bills_their_section_is_missing():
+    assert 'T-Bill' not in _export(2022)['tax_office']
+
+
 def test_premiums_of_earlier_years_explain_a_negative_gain():
     rows = [{'symbol': 'XYZ', 'assetCategory': 'OPT', 'source': source,
              'pnl_eur': value} for source, value in (
@@ -288,6 +316,7 @@ def test_option_side_for_every_kind_of_row():
             ('SELL', 'C;O', 'termin'), ('BUY', '', 'offen')):
         assert kind({**option, 'buySell': side, 'openClose': code}) == expected
     assert kind({'assetCategory': 'FUT'}) == 'termin'
+    assert kind({'assetCategory': 'BILL'}) == 'tbill'
     assert kind({'assetCategory': 'WAR'}) == kind({'assetCategory': 'STK'}) == ''
 
 
@@ -465,6 +494,47 @@ def test_multiplier_has_a_column_and_notes_a_line_of_their_own():
     html = _direct({'Topf1': [stock]})
     assert '>1</td>' not in html
     assert len(_notes(html)) == 1
+
+
+def _times(html):
+    """Uhrzeit und Klasse der Geschäfte in der Reihenfolge der Aufstellung."""
+    return [(time, css) for css, time in re.findall(
+        r'<tr class="(opening|closing|counterpart)"><td>[^<]*?, (\d\d:\d\d)', html)]
+
+
+def test_trades_of_a_contract_are_in_order_of_time():
+    def trade(tid, opened, closed):
+        opened, closed = f'2022-03-03 {opened}:00', f'2022-03-03 {closed}:00'
+        return [
+            _option('Trade', tid, 'SELL', 'O', opened, -1, 2, 0, 40),
+            _option('Trade', tid + '9', 'BUY', 'C', closed, 1, 1, 98, 40),
+            _option('Lot', tid, 'BUY', '', closed, -1, 0, 98, 40,
+                    openDateTime=opened)]
+    body = '<Trades>' + ''.join(
+        trade('11', '10:03', '12:03') + trade('12', '10:39', '13:56')
+        # Eröffnet in der Minute, in der das vorige Paar schließt.
+        + trade('13', '12:03', '14:00')) + '</Trades>'
+    assert _times(_export(2022, body)['tax_office']) == [
+        ('10:03', 'opening'), ('10:39', 'opening'), ('12:03', 'opening'),
+        ('12:03', 'closing'), ('13:56', 'closing'), ('14:00', 'closing')]
+
+
+def test_counterpart_stays_below_its_trade_and_day_without_time_comes_last():
+    def opening(time, **more):
+        return {'dateTime': f'2022-03-03 {time}', 'buySell': 'BUY', 'quantity': 1,
+                'tradePrice': 5, 'ibCommission': 0, 'derived': False, **more}
+    other = {'assetCategory': 'STK', 'symbol': 'XYZ', 'buySell': 'BUY',
+             'reason': 'A', 'dateTime': '2022-03-01 09:00:00', 'quantity': 100,
+             'tradePrice': 40}
+    rows = [{'symbol': 'ABC', 'assetCategory': 'STK', 'source': 'trade',
+             'dateTime': closed, 'openings': openings, 'quantity': 1,
+             'tradePrice': 6, 'currency': 'EUR', 'pnl_eur': 1, 'openClose': 'C'}
+            for closed, openings in (
+                ('2022-03-03', [opening('10:00:00', counterpart=other)]),
+                ('2022-03-03 12:00:00', [opening('11:00:00')]))]
+    html = tax_office_report._contract(rows, {})
+    assert re.findall(r'<tr class="(opening|closing|counterpart)"', html) == [
+        'opening', 'counterpart', 'opening', 'closing', 'closing']
 
 
 def test_multiplier_does_not_depend_on_the_order_of_the_rows():

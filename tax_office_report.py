@@ -20,6 +20,7 @@ SECTION_TITLES = {
     'stillhalter': 'Stillhaltergeschäfte (verkaufte Optionen)',
     'termin': 'Termingeschäfte (gekaufte Optionen, Futures, CFDs)',
     'offen': 'Optionen ohne belegte Seite',
+    'tbill': 'T-Bills (US-Schatzwechsel)',
     'Topf2': 'Übrige Kapitalanlagen',
     'KAP-INV': 'Investmentfonds (Anlage KAP-INV, vor Teilfreistellung)',
     'Anlage SO': 'Private Veräußerungsgeschäfte (Anlage SO)',
@@ -165,11 +166,23 @@ def _counterpart_rows(item):
          '<td></td><td></td><td></td><td></td>'], hint)]
 
 
+def _order(item, is_closing):
+    """Sortierschlüssel nach Zeit; am selben Zeitpunkt die Eröffnung zuerst.
+
+    Ohne Uhrzeit, etwa bei einer Rückzahlung, steht die Schließung am Tagesende,
+    ganz ohne Datum am Ende.
+    """
+    digits = ''.join(c for c in str(
+        item.get('dateTime') or item.get('reportDate') or '') if c.isdigit())
+    last = '99' if is_closing else ''
+    return digits[:8] or last, digits[8:14] or last, is_closing
+
+
 def _trade_rows(row, multiplier):
-    """Eröffnungen und danach die Schließung, die sie beendet."""
-    lines = []
+    """(Sortierschlüssel, Zeilen) je Eröffnung und für die Schließung."""
+    parts = []
     for opening in row.get('openings') or []:
-        lines.append(_row(
+        line = _row(
              'opening', opening, row.get('symbol'),
              ('Kauf' if opening['buySell'] == 'BUY' else 'Verkauf')
              + ', Eröffnung',
@@ -178,12 +191,13 @@ def _trade_rows(row, multiplier):
               _plain(_number(opening['ibCommission'], 2, keep=2)),
               '<td></td>', _plain(_rate(opening.get('fxRateToBase'), row)),
               '<td></td>'],
-             base._opening_hint(opening)))
-        lines += _counterpart_rows(opening.get('counterpart'))
+             base._opening_hint(opening))
+        parts.append((_order(opening, False),
+                      [line] + _counterpart_rows(opening.get('counterpart'))))
     quantity = abs(safe_float(row.get('quantity'), 0.0))
     is_trade = row.get('source') not in base.SUMMARY_ACTIONS
     result = safe_float(row.get('fifoPnlRealized'), 0.0)
-    lines.append(_row(
+    line = _row(
         'open' if row.get('source') == 'zufluss' else 'closing',
         row, row.get('symbol'), base._action(row),
         [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
@@ -192,8 +206,10 @@ def _trade_rows(row, multiplier):
          _plain(f"{fmt_de(result)} {row.get('currency') or ''}".strip()),
          _plain(_rate(row.get('fxRateToBase'), row)),
          _amount(row.get('pnl_eur'))],
-        base._hint(row)))
-    return lines + _counterpart_rows(row.get('counterpart'))
+        base._hint(row))
+    parts.append((_order(row, True),
+                  [line] + _counterpart_rows(row.get('counterpart'))))
+    return parts
 
 
 def _correction_rows(rows, trades, multiplier):
@@ -281,7 +297,9 @@ def _contract(rows, category_labels):
     multiplier = max(safe_float(r.get('multiplier'), 0.0) for r in rows)
     multiplier = _number(multiplier) if multiplier > 1 else ''
     name = statement_name(named) or base._instrument(named, category_labels)
-    lines = [line for row in trades for line in _trade_rows(row, multiplier)]
+    parts = [part for row in trades for part in _trade_rows(row, multiplier)]
+    parts.sort(key=lambda part: part[0])
+    lines = [line for _, part in parts for line in part]
     return (
         f'<tbody><tr class="contract"><td colspan="{len(COLUMNS)}">{_text(name)}'
         '</td></tr>' + ''.join(lines + _correction_rows(corrections, trades, multiplier))
@@ -406,12 +424,13 @@ def _gain_and_loss(title, rows, final):
 
 def _results(final):
     """(Gewinne, Verluste) je Abschnitt aus den Endwerten."""
-    known = ('stillhalter', 'termin', 'fx')
+    known = ('stillhalter', 'termin', 'tbill', 'fx')
     return {
         SECTION_TITLES['Topf1']: (final['stocks_gain'], final['stocks_loss']),
         SECTION_TITLES['stillhalter']: (
             final['stillhalter_gain'], final['stillhalter_loss']),
         SECTION_TITLES['termin']: (final['termin_gain'], final['termin_loss']),
+        SECTION_TITLES['tbill']: (final['tbill_gain'], final['tbill_loss']),
         SECTION_TITLES['Topf2']: (
             final['options_gain'] - sum(final[f'{key}_gain'] for key in known),
             final['options_loss'] - sum(final[f'{key}_loss'] for key in known)),
@@ -751,6 +770,8 @@ def _composition(final, domestic_in_line_41=False):
         ('Termingeschäfte (gekaufte Optionen, Futures, CFDs)',
          final['termin_gain'], final['termin_loss'], *termin_lines),
         ('Fremdwährung', final['fx_gain'], final['fx_loss'], '19', '19, 22'),
+        (SECTION_TITLES['tbill'], final['tbill_gain'], final['tbill_loss'],
+         '19', '19, 22'),
         ('Übrige Kapitalanlagen', other_gain, other_loss, '19', '19, 22'),
         ('Dividenden und Ausschüttungen', final['dividends'], 0, '19', ''),
         ('Zinsen', final['interest'], 0, '19', ''),
