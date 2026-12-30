@@ -12,7 +12,7 @@ from calculate_tax_report import safe_float
 ROUNDING_LIMIT = 0.05
 PERFORMANCE = 'Übersicht zur realisierten und unrealisierten Performance'
 
-# Bezeichnungen der Posten, gemeinsam mit der Überleitung je Formularzeile.
+# Bezeichnungen der Posten in der Überleitung.
 FUNDS = 'Investmenterträge: stehen in der Anlage KAP-INV'
 PRIVATE_SALES = ('Private Veräußerungsgeschäfte (Edelmetalle): stehen in der '
                  'Anlage SO')

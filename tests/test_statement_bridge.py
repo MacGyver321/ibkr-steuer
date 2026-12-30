@@ -215,8 +215,6 @@ def _statement_rows(folder, report):
                 'isin': (trade.get('isin') or '').strip(),
                 'realized': float(trade.get('fifoPnlRealized') or 0)
                 * float(trade.get('fxRateToBase') or 1)})
-    for row in rows:
-        row.update(gain=max(row['realized'], 0), loss=min(row['realized'], 0))
     return rows
 
 
@@ -235,8 +233,7 @@ def _bridges_of_scenario(module, name):
             for years in ((), (report['tax_year'],)):  # Formular neu und alt
                 with mock.patch.object(ui_model, 'YEARS_WITH_LINE_24', years):
                     final = ui_model.build_final_values(shown, toggles)
-                lines.append((toggles, line_bridge.build_line_bridges(
-                    shown, final, toggles)))
+                lines.append((toggles, final))
         return report
 
     loaded = importlib.import_module(module)
@@ -263,10 +260,11 @@ def test_every_correction_of_the_calculation_has_an_item():
         bridges, lines = _bridges_of_scenario(module, name)
         for toggles, bridge in bridges:
             assert statement_bridge.is_explained(bridge), (name, toggles, bridge)
-        for toggles, by_line in lines:
-            for line, bridge in by_line.items():
-                assert statement_bridge.is_explained(bridge), (
-                    name, toggles, line, bridge)
+        for toggles, final in lines:
+            items = line_bridge.line_items(final)
+            for line, end in line_bridge.form_values(final).items():
+                total = sum(amount for _, amount in items[line])
+                assert abs(total - end) < 0.006, (name, toggles, line, total, end)
         if label:
             shown = [step[1] for toggles, bridge in bridges
                      for step in bridge['steps'] if step[0].startswith(label)]

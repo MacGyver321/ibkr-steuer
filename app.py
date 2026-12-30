@@ -1716,7 +1716,7 @@ if not _dataset_files:
             st.info(
                 "Testfassung von MacGyver321, nicht das Original. Neu sind die "
                 "Aufstellung für das Finanzamt, die Seite der Währungsbewegungen und "
-                "die Überleitung je Formularzeile unter Export. Zum Ausprobieren "
+                "die Zusammensetzung je Formularzeile unter Export. Zum Ausprobieren "
                 "gibt es Beispieldateien mit erfundenen Daten: [2025]"
                 "(https://github.com/MacGyver321/ibkr-steuer/blob/testfassung/"
                 "beispiel/muster_2025.xml) und [2024 mit dem damaligen Formular]"
@@ -6380,7 +6380,6 @@ def _build_exports():
             html_context, html_rows),
         'currency': currency_report.build_currency_report(html_context),
         'lines': line_bridge.build_line_report(html_context),
-        'unexplained_lines': line_bridge.unexplained(html_context['statements']),
         # Konten, deren Abweichung vom Kontoauszug nicht ganz erklärt ist.
         'unexplained': [
             (item['account_id'], bridge['rest'])
@@ -6551,30 +6550,23 @@ def render_export():
             f"Offene Prüffälle: {open_reviews}. Die Aufstellung nennt sie "
             "nicht. Vor dem Einreichen klären.")
     if exports['lines']:
-        section_title("Überleitung je Formularzeile")
+        section_title("Zusammensetzung je Formularzeile")
         _open_in_browser_button(
-            ('Vorläufige Überleitung je Formularzeile im Browser öffnen'
+            ('Vorläufige Zusammensetzung je Formularzeile im Browser öffnen'
              if provisional
-             else 'Überleitung je Formularzeile im Browser öffnen'),
+             else 'Zusammensetzung je Formularzeile im Browser öffnen'),
             exports['lines'])
         st.download_button(
-            label='Überleitung je Formularzeile als HTML herunterladen',
+            label='Zusammensetzung je Formularzeile als HTML herunterladen',
             data=exports['lines'],
             file_name=filename + '_formularzeilen.html',
             mime="text/html",
             use_container_width=True,
         )
         st.caption(
-            "Für jede Zeile der Anlage KAP von Zeile 19 an: von den Gewinnen und "
-            "Verlusten im Kontoauszug Posten für Posten zum Betrag im Formular."
+            "Für jede Zeile der Anlage KAP von Zeile 19 an: aus welchen Posten "
+            "der Betrag im Formular besteht."
         )
-        for account, lines in exports['unexplained_lines']:
-            amounts = ', '.join(
-                f'Zeile {line}: {fmt_de(rest)} EUR' for line, rest in lines)
-            st.warning(
-                f"Konto {account}: Beträge ohne Posten in der Überleitung "
-                f"({amounts}). Sie stehen dort als „Übrige Unterschiede“. Bitte "
-                "vor der Abgabe klären.")
 
 
 # ── Dispatch: genau ein aktiver Renderer ─────────────────────────────────────

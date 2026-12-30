@@ -12389,12 +12389,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
              'isin': (row.get('isin') or '').strip(),
              # None: Feld nicht im Export, 0 wäre eine falsche Auszugszahl.
              'realized': (safe_float(row['totalRealizedPnl'], 0.0)
-                          if row.get('totalRealizedPnl') else None),
-             **{side: (sum(safe_float(row.get(f'realized{term}{word}'), 0.0)
-                           for term in ('ST', 'LT'))
-                       if all(row.get(f'realized{term}{word}')
-                              for term in ('ST', 'LT')) else None)
-                for side, word in (('gain', 'Profit'), ('loss', 'Loss'))}}
+                          if row.get('totalRealizedPnl') else None)}
             for row in load_csv(summary_path)
         ] if (os.path.exists(summary_path)
               and statement_summary_section != 'missing') else [],

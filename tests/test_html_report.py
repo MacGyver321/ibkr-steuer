@@ -246,8 +246,7 @@ def test_opening_names_its_exchange_rate():
 
 def test_report_opens_without_download():
     frame, = [f.proto.srcdoc for f in _export(_body()).main
-              if f.type == 'iframe']
-    assert 'Aufstellung im Browser öffnen' in frame
+              if f.type == 'iframe' and 'Aufstellung im Browser öffnen' in f.proto.srcdoc]
     assert frame.count('</script>') == 1  # der Bericht beendet es nicht
 
 
