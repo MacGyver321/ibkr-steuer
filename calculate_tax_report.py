@@ -9447,6 +9447,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     + (f'gehört ins Verkaufsjahr {det["sell_year"]}, Eröffnung '
                        'laut Closed Lot)' if det['from_closed_lot'] else
                        f'{det["sell_year"]} bereits versteuert)')),
+                # Nur Nachweis in den HTML-Berichten
+                'premium_year': det['sell_year'],
+                'sold_on': det.get('sell_date', ''),
+                'is_from_closed_lot': bool(det['from_closed_lot']),
                 'isin': '', 'assetCategory': 'OPT', 'subCategory': '',
                 'buySell': '', 'openClose': '',
                 'quantity': str(det['quantity']),

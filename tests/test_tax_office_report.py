@@ -670,7 +670,30 @@ def test_premium_of_prior_year_hangs_below_its_only_closing():
                              ([closing, still_open], 'prior')):
         html = _direct({'Topf2': [*trades, prior]})
         assert re.findall(r'<tr class="(prior[^"]*)"', html) == [expected]
-        assert '<td colspan="2">Prämie aus Vorjahr</td>' in html
+
+
+def test_premium_of_prior_year_reads_as_a_sentence():
+    prior = {'symbol': 'XYZ', 'assetCategory': 'OPT', 'source': 'zufluss_korrektur',
+             'pnl_eur': -40.0, 'quantity': '2', 'sold_on': '2024-12-30',
+             'premium_year': 2024,
+             'multiplier': '100', 'description': 'lang'}
+    for from_lot, text in (
+            (False, 'Prämie aus Vorjahr, in 2024 zu versteuern: '
+                    '2 Stück, verkauft am 30.12.2024'),
+            (True, 'Prämie aus Vorjahr, in 2024 zu versteuern: '
+                   '2 Stück, verkauft am 30.12.2024 (laut Closed Lot)')):
+        html = _direct({'Topf2': [{**prior, 'is_from_closed_lot': from_lot}]})
+        cells = dict(_rows(html))['prior']
+        assert cells == [text, '', '-40,00', '-40,00']
+        assert not _notes(html)
+    html = _direct({'Topf2': [{**prior, 'premium_year': '', 'sold_on': ''}]})
+    assert dict(_rows(html))['prior'][0] == 'Prämie aus Vorjahr: lang'
+
+
+def test_table_head_stays_below_the_menu():
+    """Lange Listen: die Überschriften bleiben beim Blättern sichtbar."""
+    style = _direct({'Topf1': _bought_once_sold_twice()}).split('</style>')[0]
+    assert re.search(r'\.scroll thead th \{ position:sticky; top:calc\(var\(--bar', style)
 
 
 def test_multiplier_does_not_depend_on_the_order_of_the_rows():
@@ -681,7 +704,7 @@ def test_multiplier_does_not_depend_on_the_order_of_the_rows():
         {**option, 'source': 'zufluss_korrektur', 'multiplier': ''},
         {**option, 'source': 'trades', 'buySell': 'BUY', 'openClose': 'C',
          'multiplier': '100'}]})
-    assert html.count('>100</td>') == 2
+    assert html.count('>100</td>') == 1
 
 
 def _transferred_stock(body, currency='EUR'):

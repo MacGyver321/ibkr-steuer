@@ -37,9 +37,9 @@ from etf_classification import (
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 55  # Wechselkurs-Korrektur nennt ihre Schließung.
+SCHEMA_VERSION = 56  # Vorjahresprämie nennt Jahr und Tag ihres Verkaufs.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 36  # Aufstellung in der Reihenfolge der Symbole.
+VIEW_SCHEMA_VERSION = 41  # Vorjahresprämie „in … zu versteuern“.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

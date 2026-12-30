@@ -42,7 +42,7 @@ UNPROVEN_TRADES = (
     'fx_rate_parse_failures')
 COLUMNS = (  # Überschrift, Breite in Prozent, Zahl
     ('Datum, Zeit', 14, False), ('Symbol', 13, False), ('Vorgang', 9, False),
-    ('Code', 4, False), ('Stück', 5, True), ('Multiplikator', 7, True),
+    ('Code', 3.5, False), ('Stück', 5, True), ('Multiplikator', 7.5, True),
     ('Kurs', 6, True), ('Gebühr', 5, True), ('Ergebnis', 9, True),
     ('Wechselkurs', 7, True), ('laut IBKR EUR', 7, True),
     ('Korrektur EUR', 7, True), ('Ergebnis EUR', 7, True),
@@ -69,6 +69,7 @@ main { max-width:1400px; }
 .trades .nr { display:inline-block; min-width:2.4em; color:var(--muted); }
 .trades td:first-child { white-space:nowrap; }
 .trades th { white-space:normal; font-size:inherit; }
+.trades th.num { padding-left:0; }
 .trades .contract td, .trades .group td { white-space:normal; }
 .trades .title { break-after:avoid; }
 .trades .group td { background:var(--soft); font-weight:700; font-size:14px; }
@@ -76,6 +77,11 @@ main { max-width:1400px; }
 .trades tr:has(+ .note) td { border-bottom:0; padding-bottom:0; }
 .trades .note td { color:var(--muted); font-size:11px; padding-top:0; }
 .scroll { overflow-x:auto; }
+/* Die Überschrift bleibt unter dem Menü stehen; --bar ist dessen Höhe plus 22px.
+   Im schmaleren Fenster rollt die Tabelle quer, beides zugleich geht nicht. */
+@media screen and (min-width:1210px) { .scroll { overflow:visible; }
+  .scroll thead th { position:sticky; top:calc(var(--bar, 64px) - 23px); z-index:1;
+    background:#fff; box-shadow:inset 0 -1px var(--line); } }
 .gain, .loss { color:inherit; }
 summary h2 { display:inline; border:0; padding:0; margin:0; }
 summary { margin-top:28px; } summary + p { margin-top:12px; }
@@ -151,7 +157,7 @@ def _row(css, item, symbol, action, cells, hint, number=''):
     für die Nummer der Eröffnung, leer bei Kontrakten ohne Nummern.
     """
     codes = '; '.join(_codes(item))
-    # „Prämie aus Vorjahr“ hat keinen Code und darf dessen Spalte mitbenutzen.
+    # „Prämie aus Andienung“ hat keinen Code und darf dessen Spalte mitbenutzen.
     is_wide = not codes and item.get('source') in base.CORRECTION_LABELS
     return (
         f'<tr class="{css}">'
@@ -333,10 +339,12 @@ def _correction_rows(rows, trades, multiplier):
     for row in rows:
         if row['source'] == 'tageskurs_korrektur':
             continue
+        if row['source'] == 'zufluss_korrektur':
+            lines.append(_prior_premium_row(prior, row))
+            continue
         quantity = abs(safe_float(row.get('quantity'), 0.0))
         lines.append(_row(
-            prior if row['source'] == 'zufluss_korrektur' else 'correction',
-            row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
+            'correction', row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
             [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
              '<td></td>' * 4, _euro_cells([row])],
             row.get('description')))
@@ -344,6 +352,23 @@ def _correction_rows(rows, trades, multiplier):
     if daily_rates:
         lines.append(_daily_rate_row(daily_rates, trades))
     return lines
+
+
+def _prior_premium_row(css, row):
+    """Prämie aus dem Vorjahr als Satz; Symbol und Kurse stehen schon darüber."""
+    text = base.CORRECTION_LABELS['zufluss_korrektur']
+    year, day = row.get('premium_year'), row.get('sold_on')
+    from_lot = row.get('is_from_closed_lot')
+    if year:
+        # Ob sie dort versteuert wurde, ist nicht zu sehen.
+        text += f', in {year} zu versteuern: '
+        text += f"{_number(abs(safe_float(row.get('quantity'), 0.0)))} Stück"
+        text += f', verkauft am {_date(day)}' if day else ''
+        text += ' (laut Closed Lot)' if from_lot else ''
+    else:
+        text += f": {row.get('description') or ''}"
+    return (f'<tr class="{css}"><td colspan="{len(COLUMNS) - 3}">{_text(text)}</td>'
+            f'{_euro_cells([row])}</tr>')
 
 
 def _daily_rate_row(corrections, trades):

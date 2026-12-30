@@ -6168,6 +6168,8 @@ def _build_export_trade_details():
             'symbol': det['symbol'], 'isin': '',
             'description': (f'Prämie gehört ins Verkaufsjahr '
                             f'{det["orig_sell_year"]}'),
+            # orig_sell_date ist bei mehreren Verkäufen nur der früheste.
+            'premium_year': det['orig_sell_year'],
             'assetCategory': det.get('assetCategory') or 'OPT',
             'subCategory': '', 'buySell': '', 'openClose': '',
             'quantity': str(det['quantity']),

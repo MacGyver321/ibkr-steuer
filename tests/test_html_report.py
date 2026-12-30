@@ -180,7 +180,7 @@ def test_assignment_links_premium_and_shares():
     ]) + '</Trades>')
     contracts = _contracts(html)
     premium, = [c for c in contracts if 'Prämie aus Andienung' in c]
-    assert '|Kauf durch Andienung|' in premium
+    assert '|Andienung|' in premium
     shares, = [c for c in contracts if 'XYZ CORP' in c]
     assert '500,00' in shares, contracts
     assert 'Optionsprämie von 199,00 EUR aus der Andienung herausgerechnet' in shares
@@ -358,9 +358,10 @@ def test_options_over_the_turn_of_the_year_are_orange():
     texts = [(css, re.sub('<[^>]+>', '|', text)) for css, text in rows]
     assert [css for css, _ in texts] == ['open', 'open', 'open', 'prior']
     for (_, text), label in zip(texts, (
-            'Noch offene Position', 'Übertragene Position',
-            'Teils übertragene Position', 'Prämie aus Vorjahr')):
+            'Position offen', 'Übertragene Position',
+            'Teils übertragene Position')):
         assert f'|{label}|' in text and '|XYZ 250620P00040000|' in text
+    assert 'Prämie aus Vorjahr' in texts[3][1]
     assert '|1,50|' in texts[0][1]
     style = html.split('<style>')[1].split('</style>')[0]
     assert '.trades .open td, .trades .prior td' in style

@@ -126,7 +126,7 @@ summary .num { float:right; }
 .trades .opening td { color:var(--muted); }
 .trades .correction td, .trades .correction + .note td { background:#fffbef; }
 .trades .counterpart td, .trades .open td, .trades .prior td,
-.trades .open + .note td, .trades .prior + .note td { background:#ffe3c7; print-color-adjust:exact;
+.trades .open + .note td { background:#ffe3c7; print-color-adjust:exact;
   -webkit-print-color-adjust:exact; }
 """
 
@@ -193,7 +193,7 @@ def _action(row):
         return ('Übertragene Position' if row.get('is_transferred')
                 else 'Teils übertragene Position'
                 if row.get('is_partly_transferred')
-                else 'Noch offene Position')
+                else 'Position offen')
     reason = _close_reason(row)
     if row.get('assetCategory') in OPTION_CATEGORIES and reason:
         return reason
@@ -262,11 +262,11 @@ def counterpart_text(item, name):
     reason = 'Andienung' if item['reason'] == 'A' else 'Ausübung'
     if item['assetCategory'] in OPTION_CATEGORIES:
         premium = item['premium']
-        return f'Option zur {reason}', name + (
+        return reason, name + (
             f', Prämie {_number(premium, keep=2)} je Stück'
             if premium is not None else '')
-    side = 'Kauf' if item['buySell'] == 'BUY' else 'Verkauf'
-    return f'{side} durch {reason}', name
+    # Kauf oder Verkauf zeigt das Vorzeichen der Stückzahl.
+    return reason, ''
 
 
 def _by_contract(rows, name):

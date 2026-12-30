@@ -7,6 +7,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import calculate_tax_report  # noqa: E402
+import html_report  # noqa: E402
+from test_app_ui import (  # noqa: E402
+    assert_no_exception, make_dataset, make_xml, run_app)
 from test_html_report import _export, _option  # noqa: E402
 
 DELIVERED = '2025-03-21 16:20:00'
@@ -49,10 +52,38 @@ def test_both_sides_of_an_assignment_name_each_other():
     html = _export(_assigned_put()).session_state['export_cache']['tax_office']
     rows = _orange(html)
     assert len(rows) == 2, rows
-    at_stock, = [row for row in rows if 'Option zur Andienung' in row]
-    assert 'XYZ 21MAR25 40 P' in at_stock and 'Prämie 2,50 je Stück' in at_stock
-    at_option, = [row for row in rows if 'Kauf durch Andienung' in row]
+    assert all('|Andienung|' in row for row in rows)
+    at_stock, = [row for row in rows if 'XYZ 21MAR25 40 P' in row]
+    assert 'Prämie 2,50 je Stück' in at_stock
+    at_option, = [row for row in rows if row != at_stock]
+    assert at_option.count('XYZ') == 1  # kein Hinweis, der nur das Symbol nennt
     assert '|100|' in at_option and '|40,00|' in at_option
+
+
+def test_assigned_option_of_prior_year_names_the_year_of_its_sale():
+    """Die Zeile trägt den Tag der Andienung, die Prämie gehört ins Vorjahr."""
+    sold = '2024-12-20 10:00:00'
+    prior = '<Trades>' + _option('Trade', '1', 'SELL', 'O', sold, -1, 2.5, 0, 40
+                                 ) + '</Trades>'
+    body = '<Trades>' + ''.join([
+        _option('Trade', '2', 'BUY', 'C', DELIVERED, 1, 0, 0, 40, notes='A'),
+        _option('Lot', '1', 'BUY', '', DELIVERED, -1, 0, 0, 40, openDateTime=sold),
+        _stock('Trade', '3', 'BUY', 'O', DELIVERED, 100, 40, 0, notes='A'),
+    ]) + '</Trades>'
+    at = run_app(make_dataset([
+        ('2024.xml', make_xml(body=prior, from_date='2024-01-01',
+                              to_date='2024-12-31')),
+        ('2025.xml', make_xml(body=body))]), nav='export')
+    assert_no_exception(at, 'Export')
+    html = at.session_state['export_cache']['tax_office']
+    assert 'Prämie aus Vorjahr, in 2024 zu versteuern: 1 Stück<' in html
+
+
+def test_option_is_named_by_what_happened_to_it():
+    for reason, label in (('A', 'Andienung'), ('Ex', 'Ausübung')):
+        option = {'assetCategory': 'OPT', 'reason': reason, 'premium': 2.5}
+        assert html_report.counterpart_text(option, 'XYZ 21MAR25 40 P') == (
+            label, 'XYZ 21MAR25 40 P, Prämie 2,50 je Stück')
 
 
 def _trade(tid, category, **fields):
