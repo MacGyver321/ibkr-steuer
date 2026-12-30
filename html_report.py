@@ -124,8 +124,9 @@ summary .num { float:right; }
   border-bottom:1px solid var(--ink); }
 .trades tbody { break-inside:avoid; }
 .trades .opening td { color:var(--muted); }
-.trades .correction td { background:#fffbef; }
-.trades .counterpart td, .trades .open td, .trades .prior td { background:#ffe3c7; print-color-adjust:exact;
+.trades .correction td, .trades .correction + .note td { background:#fffbef; }
+.trades .counterpart td, .trades .open td, .trades .prior td,
+.trades .open + .note td, .trades .prior + .note td { background:#ffe3c7; print-color-adjust:exact;
   -webkit-print-color-adjust:exact; }
 """
 
@@ -261,19 +262,6 @@ def counterpart_text(item, name):
             if premium is not None else '')
     side = 'Kauf' if item['buySell'] == 'BUY' else 'Verkauf'
     return f'{side} durch {reason}', name
-
-
-def merge_daily_rates(rows):
-    """Korrekturen eines Kontrakts; Tageskurse mehrerer Lots als eine Zeile."""
-    daily_rates = [r for r in rows if r['source'] == 'tageskurs_korrektur']
-    if len(daily_rates) > 1:
-        rows = [r for r in rows if r['source'] != 'tageskurs_korrektur'] + [{
-            'source': 'tageskurs_korrektur',
-            'reportDate': max(r.get('reportDate') or '' for r in daily_rates),
-            'pnl_eur': sum(r['pnl_eur'] for r in daily_rates),
-            'description': f'Summe aus {len(daily_rates)} Teilpositionen (Lots)',
-        }]
-    return rows
 
 
 def _by_contract(rows, name):

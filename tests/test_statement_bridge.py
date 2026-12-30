@@ -92,7 +92,9 @@ def test_bridge_leads_from_the_statement_to_the_form():
     daily, = [amount for label, amount in rows if label.startswith('Umrechnung')]
     assert daily == '100,00'
     assert 'mit dem Wechselkurs des jeweiligen Handelstags' in report['tax_office']
-    assert 'Wechselkurs bei Eröffnung 0,80000' in report['tax_office']
+    assert 'Wechselkurs-Korrektur (§ 20 Abs. 4 EStG)' in report['tax_office']
+    assert '>0,8</td>' in report['tax_office']  # Spalte „Wechselkurs“
+    assert 'umgerechnet mit 0,' not in report['tax_office']
     # Die Schuldtilgung (+4) zählt ohne geänderten Schalter nicht.
     assert dict(rows)['Fremdwährung: abweichend vom Kontoauszug angesetzt'] == '-4,00'
     assert rows[-1] == ('Anlage KAP, Zeile 19', '292,00')

@@ -6116,6 +6116,34 @@ def _minor_corrections():
     return rows
 
 
+def _correction_rates(lot):
+    """Kurse der Korrektur, die auf den Betrag wirken, für die Aufstellung.
+
+    IBKR rechnet Eröffnung und Schließung mit dem gebuchten Kurs der
+    Schließung um. Die Korrektur stellt beide auf ihren Handelstag um. Bei
+    der Schließung ändert das nur etwas, wenn IBKR sie später gebucht hat
+    und dabei Geld geflossen ist, etwa beim Barausgleich.
+    """
+    rates = {}
+    booked = lot.get('fx_booked')
+    opening_part = lot['cost'] * ((booked or lot['fx_close']) - lot['fx_open'])
+    if abs(opening_part) >= 0.005 or lot.get('fx_open_substitute_date'):
+        substitute = lot.get('fx_open_substitute_date')
+        ecb_day = lot.get('fx_open_ecb_date')
+        rates['opening'] = (
+            lot['fx_open'], substitute or ecb_day or lot.get('fx_open_date'))
+        rates['opening_source'] = (
+            'Ersatzkurs, der Kurs des Handelstags fehlt im Export,'
+            if substitute else 'EZB-Referenzkurs' if ecb_day else '')
+    # Ohne gebuchten Eurokurs (Konto in Dollar) steht keiner in der Spalte.
+    if not booked or abs(lot['delta_eur'] - opening_part) >= 0.005:
+        rates['closing'] = (lot['fx_close'], lot.get('fx_close_date'))
+    if lot.get('invstg_basis_adjustment_raw', 0) > 0:
+        rates['note'] = ('Anschaffungskosten um eine zusätzliche ausländische '
+                         'Basisreduktion (z. B. Kapitalrückzahlung) bereinigt')
+    return rates
+
+
 def _build_export_trade_details():
     """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle).
 
@@ -6181,17 +6209,6 @@ def _build_export_trade_details():
                 note += (f' · IBKR-Buchungskurs {lot["fx_booked"]:.6g}, '
                          f'Anteil Ergebnis auf Handelstag-Kurs '
                          f'{fmt_de(booking_delta)} EUR')
-            # Kurzfassung für den HTML-Bericht, solange nichts zu erklären ist.
-            short_note = ''
-            if not (lot.get('fx_open_substitute_date')
-                    or lot.get('fx_open_ecb_date')
-                    or lot.get('invstg_basis_adjustment_raw', 0) > 0
-                    or lot.get('topf') == 'KAP-INV'):
-                short_note = (f'Wechselkurs bei Eröffnung {fmt_de(lot["fx_open"], 5)}, '
-                              f'bei Schließung {fmt_de(lot["fx_close"], 5)}')
-                if abs(booking_delta) >= 0.005 and lot.get('fx_booked'):
-                    short_note += (', gebucht von IBKR '
-                                   f'{fmt_de(lot["fx_booked"], 5)}')
             if lot.get('invstg_basis_adjustment_raw', 0) > 0:
                 note += (' · KAP-INV-AK inkl. zusätzlicher ausländischer '
                          'Basisreduktion (z. B. ROC) auf Put-Strike '
@@ -6209,7 +6226,7 @@ def _build_export_trade_details():
                 'dateTime': close_dt, 'reportDate': close_dt,
                 'symbol': lot.get('symbol', ''),
                 'description': note,
-                'short_description': short_note,
+                'correction_rates': _correction_rates(lot),
                 'isin': lot.get('isin', ''),
                 'assetCategory': lot.get('assetCategory', ''),
                 'subCategory': lot.get('subCategory', ''),

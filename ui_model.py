@@ -39,7 +39,7 @@ from etf_classification import (
 # then recomputed instead of rendered.
 SCHEMA_VERSION = 52  # Erstattete deutsche Steuer mindert Zeile 37 und 38.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 31  # Zeile 7, 37, 38 und 41 bei der Zusammensetzung.
+VIEW_SCHEMA_VERSION = 32  # Aufstellung mit Multiplikator statt Hinweisspalte.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

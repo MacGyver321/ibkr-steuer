@@ -42,7 +42,7 @@ def _assigned_put():
 
 def _orange(html):
     return [re.sub(r'<[^>]+>', '|', row) for row in re.findall(
-        r'<tr class="counterpart">.*?</tr>', html, re.S)]
+        r'<tr class="counterpart">.*?</tr>(?:<tr class="note.*?</tr>)?', html, re.S)]
 
 
 def test_both_sides_of_an_assignment_name_each_other():

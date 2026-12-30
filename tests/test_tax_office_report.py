@@ -12,7 +12,8 @@ import tax_office_report  # noqa: E402
 import ui_model  # noqa: E402
 from openpyxl import load_workbook
 
-from test_app_ui import assert_no_exception, make_dataset, make_xml, run_app  # noqa: E402
+from test_app_ui import (  # noqa: E402
+    TRANSFERRED_STOCK_BODY, assert_no_exception, make_dataset, make_xml, run_app)
 from test_html_report import _contracts, _direct, _final, _option  # noqa: E402
 
 
@@ -73,22 +74,22 @@ def test_old_form_is_only_in_the_exports_not_in_the_interface():
 
 
 def _closing_rows(html, title):
-    """Zeilen am Ende eines Abschnitts als (Beschriftung, Betrag, Hinweis)."""
+    """Zeilen am Ende eines Abschnitts als (Beschriftung, Betrag)."""
     section = html[html.index(f'>{title}</h2>'):]
     section = section[:section.index('</table></div></details>',
                                      section.index('<tr class="total"'))]
     return [tuple(re.sub('<[^>]+>', '', cell) for cell in cells)
             for cells in re.findall(
                 r'<tr class="(?:part|total)"><td[^>]*>(.*?)</td>'
-                r'<td[^>]*>(.*?)</td><td[^>]*>(.*?)</td></tr>', section)]
+                r'<td[^>]*>(.*?)</td></tr>', section)]
 
 
 def test_section_total_names_gains_and_losses_like_the_composition():
     html = _export(2022)['tax_office']
     title = 'Termingeschäfte (gekaufte Optionen, Futures, CFDs)'
     assert _closing_rows(html, title) == [
-        ('Gewinne', '48,00', ''), ('Verluste', '-121,00', ''),
-        (f'Summe {title}', '-73,00', '')]
+        ('Gewinne', '48,00'), ('Verluste', '-121,00'),
+        (f'Summe {title}', '-73,00')]
     composition = html.split('id="zusammensetzung"')[1].split('</table>')[0]
     row = re.search(r'<td>Termingeschäfte.*?</tr>', composition).group()
     assert '48,00' in row and '-121,00' in row
@@ -103,9 +104,9 @@ def test_minor_corrections_are_named_so_that_the_section_adds_up():
         {'Topf1': [{**row, 'source': 'trades', 'pnl_eur': 10.0}, *[minor] * 5]},
         final=_final(stocks_gain=10.02))
     assert _closing_rows(html, 'Aktien') == [
-        ('Wechselkurs-Korrekturen unter 0,5 Cent, zusammengefasst', '0,02', ''),
-        ('Gewinne', '10,02', ''), ('Verluste', '0,00', ''),
-        ('Summe Aktien', '10,02', '')]
+        ('Wechselkurs-Korrekturen unter 0,5 Cent, zusammengefasst', '0,02'),
+        ('Gewinne', '10,02'), ('Verluste', '0,00'),
+        ('Summe Aktien', '10,02')]
     contract, = _contracts(html)
     assert 'Wechselkurs-Korrektur' not in contract
 
@@ -137,7 +138,7 @@ def test_export_collects_minor_corrections_only_in_the_report():
     exports = _export(2025, f'<Trades>{rows(1)}{rows(2)}{rows(3)}</Trades>')
     html = exports['tax_office']
     assert _closing_rows(html, 'Aktien')[0] == (
-        'Wechselkurs-Korrekturen unter 0,5 Cent, zusammengefasst', '0,01', '')
+        'Wechselkurs-Korrekturen unter 0,5 Cent, zusammengefasst', '0,01')
     assert _closing_rows(html, 'Aktien')[-1][1] == '27,01'
     assert 'steht in der Zeile „Wechselkurs-Korrektur“' not in html
     workbook = load_workbook(io.BytesIO(exports['xlsx']))
@@ -148,7 +149,7 @@ def test_export_collects_minor_corrections_only_in_the_report():
 def test_many_rows_do_not_hide_a_wrong_total():
     rows = [{'symbol': 'AAA', 'source': 'trades', 'pnl_eur': 1.0}] * 2000
     html = _direct({'Topf1': rows}, final=_final(stocks_gain=2009.0))
-    assert _closing_rows(html, 'Aktien') == [('Summe Aktien', '2.000,00', '')]
+    assert _closing_rows(html, 'Aktien') == [('Summe Aktien', '2.000,00')]
 
 
 def test_options_without_a_known_side_do_not_mix_into_other_investments():
@@ -159,7 +160,7 @@ def test_options_without_a_known_side_do_not_mix_into_other_investments():
     html = _direct({'Topf2': rows}, final=_final(
         options_gain=111.0, options_loss=-100.0, derivatives_open=200.0))
     assert _closing_rows(html, 'Übrige Kapitalanlagen') == [
-        ('Summe Übrige Kapitalanlagen', '10,00', '')]
+        ('Summe Übrige Kapitalanlagen', '10,00')]
 
 
 def test_premiums_of_earlier_years_explain_a_negative_gain():
@@ -170,11 +171,11 @@ def test_premiums_of_earlier_years_explain_a_negative_gain():
         stillhalter_gain=-200.0, options_gain=-199.0))
     title = 'Stillhaltergeschäfte (verkaufte Optionen)'
     assert _closing_rows(html, title)[0] == (
-        'Gewinne', '-200,00', 'nach Abzug der Prämien aus Vorjahren')
+        'Gewinne, nach Abzug der Prämien aus Vorjahren', '-200,00')
     fee_above_premium = _direct({'Topf2': [
         {**rows[0], 'pnl_eur': -0.5}]}, final=_final(
             stillhalter_gain=-0.5, options_gain=0.5))
-    assert _closing_rows(fee_above_premium, title)[0] == ('Gewinne', '-0,50', '')
+    assert _closing_rows(fee_above_premium, title)[0] == ('Gewinne', '-0,50')
 
 
 def test_open_premium_names_the_law_that_taxes_it():
@@ -189,7 +190,7 @@ def test_section_without_matching_values_shows_only_its_total():
     rows = [{'symbol': 'AAA', 'source': 'trades', 'pnl_eur': 10.0}]
     html = _direct({'Topf1': rows},
                    final=_final(stocks_gain=500.0, stocks_loss=0.0))
-    assert _closing_rows(html, 'Aktien') == [('Summe Aktien', '10,00', '')]
+    assert _closing_rows(html, 'Aktien') == [('Summe Aktien', '10,00')]
 
 
 def test_fund_total_names_gains_and_losses():
@@ -336,6 +337,7 @@ def test_prior_year_premium_is_missing_in_form_and_list_alike():
     assert_no_exception(at, 'Export')
     report = at.session_state['export_cache']['tax_office']
     assert '199,00' in report and '-199,00' in report
+    assert 'Vor 2025 verkauft, 2025 geschlossen: Prämie abgezogen' in report
     assert _form(report)['19'] == '0,00'
     total, = re.findall(r'Summe Stillhaltergeschäfte[^<]*</td><td[^>]*>([^<]+)',
                         report)
@@ -387,12 +389,143 @@ def test_text_report_names_the_lines_of_the_old_form():
     assert 'Zeile 24' not in _export(2025)['txt']
 
 
-def test_summed_daily_rates_do_not_refer_to_another_file():
-    lot = {'symbol': 'ABC', 'assetCategory': 'STK', 'pnl_eur': 1.0,
-           'source': 'tageskurs_korrektur', 'reportDate': '20250203'}
-    report = _direct({'Topf1': [dict(lot), dict(lot)]})
-    assert 'Summe aus 2 Teilpositionen (Lots)' in report
-    assert 'excel' not in report.lower()
+def _corrected(category='STK', quantity='10', opening_rate=0.95, lots=1, **rates):
+    """Schließung mit 0,94, dazu je Teilposition eine Wechselkurs-Korrektur."""
+    row = {'symbol': 'ABC', 'assetCategory': category, 'currency': 'USD'}
+    is_short = quantity.startswith('-')
+    opening = {'buySell': 'SELL' if is_short else 'BUY', 'quantity': 1,
+               'tradePrice': 1.0, 'ibCommission': 0, 'derived': False,
+               'fxRateToBase': opening_rate}
+    closing = {**row, 'source': 'trades', 'openClose': 'C', 'pnl_eur': 94.0,
+               'buySell': 'BUY' if is_short else 'SELL', 'fxRateToBase': 0.94,
+               'multiplier': '100', 'openings': [opening]}
+    correction = {**row, 'source': 'tageskurs_korrektur', 'quantity': quantity,
+                  'reportDate': '20250203', 'pnl_eur': 1.0,
+                  'correction_rates': {'opening': (0.95, '2025-02-01'), **rates}}
+    topf = 'Topf1' if category == 'STK' else 'Topf2'
+    return _direct({topf: [closing, *[dict(correction) for _ in range(lots)]]})
+
+
+def _notes(html):
+    return re.findall(r'<tr class="note[^"]*"><td></td><td[^>]*>([^<]*)</td></tr>',
+                      html)
+
+
+def test_correction_names_the_law_instead_of_rates_from_the_column():
+    html = _corrected()
+    row, = re.findall(r'<tr class="correction">.*?</tr>', html)
+    cells = re.findall(r'<td[^>]*>([^<]*)</td>', row)
+    assert cells == ['03.02.2025', '', 'Wechselkurs-Korrektur (§ 20 Abs. 4 EStG)',
+                     '1,00']
+    assert _notes(html) == []
+
+
+def test_correction_of_sold_options_names_their_own_law():
+    """§ 20 Abs. 4 regelt Veräußerungen, nicht die Prämie des Stillhalters."""
+    sold, bought = (_corrected('OPT', quantity) for quantity in ('-1', '1'))
+    assert 'Wechselkurs-Korrektur (§ 20 Abs. 1 Nr. 11, § 11 EStG)' in sold
+    assert 'Wechselkurs-Korrektur (§ 20 Abs. 4 EStG)' in bought
+
+
+def test_correction_names_a_rate_missing_in_the_column():
+    assert _notes(_corrected(opening_rate=None)) == [
+        'Eröffnung umgerechnet mit 0,95 (01.02.2025)']
+    # Auch wenn der Kurs zufällig bei der Eröffnung steht: gebucht ist 0,94.
+    assert _notes(_corrected(closing=(0.95, '2025-02-02'))) == [
+        'Schließung umgerechnet mit 0,95 (02.02.2025)']
+    assert _notes(_corrected(opening_source='EZB-Referenzkurs')) == [
+        'Eröffnung umgerechnet mit EZB-Referenzkurs 0,95 (01.02.2025)']
+
+
+def test_corrections_of_several_lots_are_one_line():
+    html = _corrected(opening_rate=None, lots=3)
+    row, = re.findall(r'<tr class="correction">.*?</tr>', html)
+    assert '>3,00<' in row and len(_notes(html)) == 1
+    assert 'excel' not in html.lower()
+
+
+def test_many_missing_rates_are_named_as_a_range():
+    lots = [{'symbol': 'ABC', 'assetCategory': 'STK', 'currency': 'USD',
+             'pnl_eur': 1.0, 'source': 'tageskurs_korrektur', 'quantity': '1',
+             'correction_rates': {'opening': (0.9 + i / 100, f'2024-02-0{i + 1}')}}
+            for i in range(4)]
+    assert _notes(_direct({'Topf1': lots})) == [
+        'Eröffnung umgerechnet mit 4 Kursen von 0,9 bis 0,93']
+
+
+def test_multiplier_has_a_column_and_notes_a_line_of_their_own():
+    html = _corrected('OPT', '1')
+    assert '>Multiplikator</th>' in html and '>Hinweis</th>' not in html
+    assert ', Multiplikator' not in html
+    for css in ('opening', 'closing'):
+        row, = re.findall(rf'<tr class="{css}">.*?</tr>', html)
+        assert re.findall(r'<td[^>]*>([^<]*)</td>', row)[5] == '100'
+    stock = {'symbol': 'ABC', 'assetCategory': 'STK', 'source': 'trades',
+             'multiplier': '1', 'pnl_eur': 1.0, 'transfer_adjusted': True}
+    html = _direct({'Topf1': [stock]})
+    assert '>1</td>' not in html
+    assert len(_notes(html)) == 1
+
+
+def test_multiplier_does_not_depend_on_the_order_of_the_rows():
+    """Die Prämie aus dem Vorjahr kennt keinen und kann vorn stehen."""
+    option = {'symbol': 'XYZ', 'assetCategory': 'OPT', 'strike': '40',
+              'expiry': '20250321', 'putCall': 'P', 'pnl_eur': 0.0}
+    html = _direct({'Topf2': [
+        {**option, 'source': 'zufluss_korrektur', 'multiplier': ''},
+        {**option, 'source': 'trades', 'buySell': 'BUY', 'openClose': 'C',
+         'multiplier': '100'}]})
+    assert html.count('>100</td>') == 2
+
+
+def _transferred_stock(body, currency='EUR'):
+    """Aktie ohne Eröffnung im Export, daher ohne Kurs in der Spalte."""
+    xml = make_xml(body=body, account='U902').replace(
+        'name="Synthetic" currency="EUR"', f'name="Synthetic" currency="{currency}"')
+    at = run_app(make_dataset([('a.xml', xml)]), nav='export')
+    assert_no_exception(at, 'Export')
+    return [note for note in _notes(at.session_state['export_cache']['tax_office'])
+            if 'umgerechnet mit' in note]
+
+
+OPENING_NOTE = 'Eröffnung umgerechnet mit EZB-Referenzkurs 0,93067 (01.07.2024)'
+
+
+def test_export_names_only_rates_that_change_the_amount():
+    assert _transferred_stock(TRANSFERRED_STOCK_BODY) == [OPENING_NOTE]
+    # Gehandelt am 01.08. zu 0,88, von IBKR am 01.10. zu 0,85 gebucht.
+    booked_later = TRANSFERRED_STOCK_BODY.replace(
+        'tradeDate="2025-10-01" dateTime="2025-10-01',
+        'tradeDate="2025-08-01" dateTime="2025-08-01').replace(
+            'transactionType="ExchTrade"', 'transactionType="BookTrade"')
+    assert _transferred_stock(booked_later) == [
+        OPENING_NOTE + '. Schließung umgerechnet mit 0,88 (01.08.2025)']
+    # Wertlos verfallen: Bei der Schließung gibt es nichts umzurechnen.
+    worthless = booked_later.replace('proceeds="1000"', 'proceeds="0"').replace(
+        'fifoPnlRealized="100"', 'fifoPnlRealized="-900"').replace(
+            'tradePrice="100"', 'tradePrice="0"')
+    assert _transferred_stock(worthless) == [OPENING_NOTE]
+
+
+def test_export_of_a_dollar_account_names_both_rates():
+    """Dort ist fxRateToBase kein Eurokurs, die Spalte bleibt leer."""
+    body = TRANSFERRED_STOCK_BODY.replace('fxRateToBase="0.85"', 'fxRateToBase="1"')
+    note, = _transferred_stock(body, currency='USD')
+    assert 'Eröffnung umgerechnet mit' in note
+    assert 'Schließung umgerechnet mit 0,85 (01.10.2025)' in note
+
+
+def test_all_rows_have_the_width_of_the_table():
+    """Verbundene Zellen passen zur Spaltenzahl, sonst verrutschen Beträge."""
+    html = _corrected('OPT', '-1', opening_rate=None)
+    width = html.split('<table class="trades">')[1].count('<col ', 0, 2000)
+    rows = [row for table in html.split('<table class="trades">')[1:]
+            for row in re.findall(r'<tr[^>]*>(.*?)</tr>', table.split('</table>')[0])]
+    assert len(rows) > 6
+    for row in rows:
+        cells = re.findall(r'<t[dh]([^>]*)>', row)
+        assert sum(int((re.findall(r'colspan="(\d+)"', cell) or [1])[0])
+                   for cell in cells) == width, row
 
 
 def _statement(bookings=(), sold=(), earlier=(), assigned=()):

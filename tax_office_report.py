@@ -40,13 +40,14 @@ UNPROVEN_TRADES = (
     'closing_execution_unlinked', 'tageskurs_kaufkurs_ersatz',
     'fx_rate_parse_failures')
 COLUMNS = (  # Überschrift, Breite in Prozent, Zahl
-    ('Datum, Zeit', 12, False), ('Symbol', 12, False), ('Vorgang', 11, False),
-    ('Code', 4, False), ('Stück', 5, True), ('Kurs', 6, True),
-    ('Gebühr', 5, True), ('Ergebnis', 8, True), ('Wechselkurs', 8, True),
-    ('Ergebnis EUR', 9, True), ('Hinweis', 20, False),
+    ('Datum, Zeit', 13, False), ('Symbol', 15, False), ('Vorgang', 15, False),
+    ('Code', 5, False), ('Stück', 5, True), ('Multiplikator', 8, True),
+    ('Kurs', 7, True), ('Gebühr', 6, True), ('Ergebnis', 9, True),
+    ('Wechselkurs', 8, True), ('Ergebnis EUR', 9, True),
 )
 ROUNDING_TOLERANCE = 0.02  # EUR; Zeilen tragen fünf Nachkommastellen.
-LABEL_SPAN = 7  # Spalten vor „Ergebnis“
+LABEL_SPAN = 8  # Spalten vor „Ergebnis“
+MAX_LISTED_RATES = 3  # darüber nennt die Zeile nur die Spanne
 BRIDGE_COLUMNS = (('Posten', False), ('EUR', True),
                   ('Zu finden im Kontoauszug unter', False))
 MONTHS = ('JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT',
@@ -60,6 +61,8 @@ main { max-width:1400px; }
 .trades .contract td, .trades .group td { white-space:normal; }
 .trades .title { break-after:avoid; }
 .trades .group td { background:var(--soft); font-weight:700; font-size:14px; }
+.trades tr:has(+ .note) td { border-bottom:0; padding-bottom:0; }
+.trades .note td { color:var(--muted); font-size:11px; padding-top:0; }
 .scroll { overflow-x:auto; }
 .gain, .loss { color:inherit; }
 summary h2 { display:inline; border:0; padding:0; margin:0; }
@@ -107,7 +110,8 @@ details.kind > summary { font-size:15px; background:var(--soft); border:0;
     border-bottom:1px solid var(--accent); border-radius:0; }
   .kind > .scroll { margin-bottom:10px; } .cash { min-width:0; }
   .long td { font-size:7.5pt; line-height:1.3; padding:1px 6px; }
-  .trades .hint, .trades th { font-size:6.5pt; }
+  .trades .note td { font-size:6.5pt; } .note { break-before:avoid; }
+  .trades th { font-size:6.5pt; }
   .trades .group td { font-size:8pt; }
   .form td { font-size:9pt; padding:1px 8px; } }
 """
@@ -128,13 +132,23 @@ def _codes(item):
 
 
 def _row(css, item, symbol, action, cells, hint):
-    """Eine Zeile; ``symbol`` wie bei IBKR, etwa ``SPXW 221122C04010000``."""
+    """Eine Zeile, ein Hinweis klein darunter.
+
+    ``symbol`` wie bei IBKR, etwa ``SPXW 221122C04010000``.
+    """
     return (
         f'<tr class="{css}">'
         f'<td>{_moment(item.get("dateTime") or item.get("reportDate"))}</td>'
         f'<td>{_text(" ".join(str(symbol or "").split()))}</td>'
         f'<td>{_text(action)}</td><td>{_text("; ".join(_codes(item)))}</td>'
-        + ''.join(cells) + f'<td class="hint">{_text(hint)}</td></tr>')
+        + ''.join(cells) + '</tr>'
+        + _note(hint, ' counterpart' if css == 'counterpart' else ''))
+
+
+def _note(text, css=''):
+    """Hinweis über die ganze Breite, unter der Zeile, zu der er gehört."""
+    return (f'<tr class="note{css}"><td></td><td colspan="{len(COLUMNS) - 1}">'
+            f'{_text(text)}</td></tr>') if text else ''
 
 
 def _counterpart_rows(item):
@@ -146,12 +160,12 @@ def _counterpart_rows(item):
         item, (statement_name(item) if is_option else '') or item['symbol'])
     return [_row(
         'counterpart', item, item['symbol'], action,
-        [_plain(_number(item['quantity'])),
+        [_plain(_number(item['quantity'])), '<td></td>',
          _plain(_number(item['strike'] if is_option else item['tradePrice'], keep=2)),
          '<td></td><td></td><td></td><td></td>'], hint)]
 
 
-def _trade_rows(row):
+def _trade_rows(row, multiplier):
     """Eröffnungen und danach die Schließung, die sie beendet."""
     lines = []
     for opening in row.get('openings') or []:
@@ -159,7 +173,7 @@ def _trade_rows(row):
              'opening', opening, row.get('symbol'),
              ('Kauf' if opening['buySell'] == 'BUY' else 'Verkauf')
              + ', Eröffnung',
-             [_plain(_number(opening['quantity'])),
+             [_plain(_number(opening['quantity'])), _plain(multiplier),
               _plain(_number(opening['tradePrice'], keep=2)),
               _plain(_number(opening['ibCommission'], 2, keep=2)),
               '<td></td>', _plain(_rate(opening.get('fxRateToBase'), row)),
@@ -172,7 +186,7 @@ def _trade_rows(row):
     lines.append(_row(
         'open' if row.get('source') == 'zufluss' else 'closing',
         row, row.get('symbol'), base._action(row),
-        [_plain(_number(quantity) if quantity else ''),
+        [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
          _plain(_number(row.get('tradePrice'), keep=2) if is_trade else ''),
          _plain(_number(base._commission(row), 2, keep=2) if is_trade else ''),
          _plain(f"{fmt_de(result)} {row.get('currency') or ''}".strip()),
@@ -182,19 +196,68 @@ def _trade_rows(row):
     return lines + _counterpart_rows(row.get('counterpart'))
 
 
-def _correction_rows(rows):
+def _correction_rows(rows, trades, multiplier):
     lines = []
-    for row in base.merge_daily_rates(rows):
+    daily_rates = [r for r in rows if r['source'] == 'tageskurs_korrektur']
+    for row in rows:
+        if row['source'] == 'tageskurs_korrektur':
+            continue
         quantity = abs(safe_float(row.get('quantity'), 0.0))
         lines.append(_row(
             # Wie „Prev. Period“ in Flex2Excel: die Prämie des Vorjahres.
             'prior' if row['source'] == 'zufluss_korrektur' else 'correction',
             row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
-            [_plain(_number(quantity) if quantity else ''),
+            [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
              '<td></td><td></td><td></td><td></td>', _amount(row['pnl_eur'])],
-            row.get('short_description') or row.get('description')))
+            row.get('description')))
         lines += _counterpart_rows(row.get('counterpart'))
+    if daily_rates:
+        lines.append(_daily_rate_row(daily_rates, trades))
     return lines
+
+
+def _daily_rate_row(corrections, trades):
+    """Eine Zeile je Kontrakt; die Kurse stehen in der Spalte darüber."""
+    # Die Prämie des Stillhalters ist keine Veräußerung nach § 20 Abs. 4.
+    law = ('§ 20 Abs. 1 Nr. 11, § 11 EStG'
+           if derivative_kind(corrections[0]) == 'stillhalter'
+           else '§ 20 Abs. 4 EStG')
+    day = max(row.get('reportDate') or '' for row in corrections)
+    label = f"{base.CORRECTION_LABELS['tageskurs_korrektur']} ({law})"
+    return (
+        f'<tr class="correction"><td>{_moment(day)}</td><td></td>'
+        f'<td colspan="{len(COLUMNS) - 3}">{_text(label)}</td>'
+        f'{_amount(_total(corrections))}</tr>'
+        + _note(_missing_rates(corrections, trades)))
+
+
+def _missing_rates(corrections, trades):
+    """Verwendete Kurse, die nicht in der Spalte „Wechselkurs“ stehen."""
+    shown = {_number(opening['fxRateToBase'], 5) for row in trades
+             for opening in row.get('openings') or []
+             if opening.get('fxRateToBase')}
+    used, notes = defaultdict(dict), {}
+    for row in corrections:
+        rates = row.get('correction_rates') or {}
+        source = rates.get('opening_source')
+        if 'opening' in rates and (
+                source or _number(rates['opening'][0], 5) not in shown):
+            used[' '.join(filter(None, ('Eröffnung umgerechnet mit', source)))
+                 ][rates['opening']] = None
+        if 'closing' in rates:
+            used['Schließung umgerechnet mit'][rates['closing']] = None
+        if rates.get('note'):
+            notes[rates['note']] = None
+    return '. '.join([f'{label} {_rate_list(list(items))}'
+                      for label, items in used.items()] + list(notes))
+
+
+def _rate_list(items):
+    if len(items) > MAX_LISTED_RATES:
+        rates = sorted(rate for rate, _ in items)
+        return (f'{len(items)} Kursen von {_number(rates[0], 5)} '
+                f'bis {_number(rates[-1], 5)}')
+    return ', '.join(f'{_number(rate, 5)} ({_date(day)})' for rate, day in items)
 
 
 def statement_name(item):
@@ -214,20 +277,21 @@ def _contract(rows, category_labels):
     trades = [r for r in rows if r.get('source') not in base.CORRECTION_LABELS]
     corrections = [r for r in rows if r.get('source') in base.CORRECTION_LABELS]
     named = next((r for r in rows if r.get('strike')), (trades or rows)[0])
-    multiplier = safe_float(named.get('multiplier'), 0.0)
-    name = (statement_name(named) or base._instrument(named, category_labels)) + (
-        f', Multiplikator {_number(multiplier)}' if multiplier > 1 else '')
-    lines = [line for row in trades for line in _trade_rows(row)]
+    # Nicht jede Zeile kennt ihn, etwa die Prämie aus dem Vorjahr.
+    multiplier = max(safe_float(r.get('multiplier'), 0.0) for r in rows)
+    multiplier = _number(multiplier) if multiplier > 1 else ''
+    name = statement_name(named) or base._instrument(named, category_labels)
+    lines = [line for row in trades for line in _trade_rows(row, multiplier)]
     return (
         f'<tbody><tr class="contract"><td colspan="{len(COLUMNS)}">{_text(name)}'
-        '</td></tr>' + ''.join(lines + _correction_rows(corrections))
+        '</td></tr>' + ''.join(lines + _correction_rows(corrections, trades, multiplier))
         + _sum_row('Summe', rows) + '</tbody>')
 
 
 def _sum_row(label, rows, css='sum'):
     """Summe unter den Zeilen, zu denen sie gehört."""
     return (f'<tr class="{css}"><td colspan="{LABEL_SPAN + 2}">{_text(label)}</td>'
-            f'{_amount(_total(rows))}<td></td></tr>')
+            f'{_amount(_total(rows))}</tr>')
 
 
 def _total(rows):
@@ -291,7 +355,7 @@ def _currency_block(currency, rows, context):
         + f'<tbody><tr class="subtotal"><td colspan="{LABEL_SPAN}">'
           f'Gesamt {_text(name)}</td>'
           f"{_plain(f'{fmt_de(result)} {currency}'.strip())}<td></td>"
-          f'{_amount(_total(rows))}<td></td></tr></tbody></table></div></details>')
+          f'{_amount(_total(rows))}</tr></tbody></table></div></details>')
 
 
 def _section(anchor, title, rows, context):
@@ -303,24 +367,23 @@ def _section(anchor, title, rows, context):
         f'<h2 id="{anchor}">{_text(title)}</h2>{_sum(_total(rows))}{body}'
         f'{_trades_table(with_head=False)}<tbody>'
         + ''.join(
-            f'<tr class="part">{label}{name}</td>{_amount(amount)}'
-            f'<td class="source">{hint}</td></tr>'
-            for name, amount, hint in (
+            f'<tr class="part">{label}{name}</td>{_amount(amount)}</tr>'
+            for name, amount in (
                 *_minor_part(rows),
                 *_gain_and_loss(title, rows, context['final'])))
         + f'<tr class="total">{label}Summe {_text(title)}</td>'
-          f'{_amount(_total(rows))}<td></td></tr></tbody></table></div>')
+          f'{_amount(_total(rows))}</tr></tbody></table></div>')
 
 
 def _minor_part(rows):
     """Korrekturen ohne eigene Zeile, damit die Summe aufgeht."""
     amount = _total([row for row in rows if row.get('is_minor')])
     return [('Wechselkurs-Korrekturen unter 0,5 Cent, zusammengefasst',
-             amount, '')] if abs(amount) >= 0.005 else []
+             amount)] if abs(amount) >= 0.005 else []
 
 
 def _gain_and_loss(title, rows, final):
-    """Gewinne und Verluste eines Abschnitts als (Name, Betrag, Hinweis).
+    """Gewinne und Verluste eines Abschnitts als (Name, Betrag).
 
     Die Werte sind dieselben wie in der Zusammensetzung. Aus den Vorzeichen
     der Zeilen ergäben sie sich nicht: Eine negative Wechselkurs-Korrektur
@@ -336,9 +399,9 @@ def _gain_and_loss(title, rows, final):
         return []
     has_prior_premium = any(
         row.get('source') == 'zufluss_korrektur' for row in rows)
-    hint = ('nach Abzug der Prämien aus Vorjahren'
+    hint = (', nach Abzug der Prämien aus Vorjahren'
             if gain < -0.005 and has_prior_premium else '')
-    return [('Gewinne', gain, hint), ('Verluste', loss, '')]
+    return [('Gewinne' + hint, gain), ('Verluste', loss)]
 
 
 def _results(final):
@@ -606,7 +669,7 @@ def _year_change(context):
         'Kontoauszug zeigt das Ergebnis dagegen erst, wenn die Option geschlossen ist.</p>']
     if opened_before:
         parts.append(
-            f'<h3>Vor {year} verkauft, {year} beendet: Prämie abgezogen</h3>'
+            f'<h3>Vor {year} verkauft, {year} geschlossen: Prämie abgezogen</h3>'
             + _premium_table(opened_before, 'sell_date', 'Verkauft am'))
     if still_open:
         parts.append(
