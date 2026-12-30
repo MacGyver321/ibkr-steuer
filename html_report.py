@@ -6,7 +6,6 @@ Excel-Exports. Die Seiten stehen für sich: keine Verweise ins Netz, ein festes
 Skript nur zum Auf- und Zuklappen und für die Kopfleiste.
 """
 
-import re
 from collections import defaultdict
 from html import escape
 
@@ -270,22 +269,14 @@ def counterpart_text(item, name):
     return f'{side} durch {reason}', name
 
 
-def _symbol_key(symbol):
-    """Symbol zum Sortieren; bei Optionen Call und Put hinter dem Basispreis."""
-    symbol = ' '.join(str(symbol).split())
-    option = re.fullmatch(r'(\S+) (\d{6})([CP])(\d{8})', symbol)
-    if not option:
-        return (symbol,)
-    root, expiry, side, strike = option.groups()
-    return root, expiry, strike, side
-
-
 def _by_contract(rows, name):
     """Zeilen je Wertpapier oder Kontrakt, nach Symbol geordnet."""
     contracts = defaultdict(list)
     for row in rows:
         contracts[row.get('symbol') or name].append(row)
-    return [contracts[symbol] for symbol in sorted(contracts, key=_symbol_key)]
+    # Der Export füllt das Kürzel teils mit mehreren Leerzeichen auf.
+    return [contracts[symbol] for symbol in sorted(
+        contracts, key=lambda symbol: ' '.join(str(symbol).split()))]
 
 
 def _form_table(context):

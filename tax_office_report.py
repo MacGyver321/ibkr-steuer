@@ -56,17 +56,23 @@ MONTHS = ('JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT',
           'NOV', 'DEC')
 STYLE = base.STYLE + """
 main { max-width:1400px; }
-.trades { font-size:12px; min-width:1100px; margin-bottom:18px; }
+/* Im schmaleren Fenster kleinere Schrift, damit nichts umbricht. */
+.trades { font-size:clamp(9.5px, calc(1vw - 2.1px), 12px); min-width:1100px; margin-bottom:18px; }
 .trades td, .trades th { padding-left:6px; padding-right:6px; }
 .trades .opening td { color:var(--ink); }
 .trades .lot td, .trades .ibkr { color:var(--muted); font-weight:400; }
-.trades .lot td:first-child { padding-left:16px; }
+/* Der Strich beginnt unter dem Monat der Schließung darüber. */
+.trades .lot td:first-child { padding-left:calc(6px + 4em); }
+.trades .branch td:first-child { padding-left:calc(6px + 1.6em); }
+.trades .branch td:first-child::before { content:"└─ "; color:var(--muted); }
+.trades .branch:has(~ .branch) td:first-child::before { content:"├─ "; }
 .trades .nr { display:inline-block; min-width:2.4em; color:var(--muted); }
 .trades td:first-child { white-space:nowrap; }
-.trades th { white-space:normal; }
+.trades th { white-space:normal; font-size:inherit; }
 .trades .contract td, .trades .group td { white-space:normal; }
 .trades .title { break-after:avoid; }
 .trades .group td { background:var(--soft); font-weight:700; font-size:14px; }
+.trades .group td.num { font-size:inherit; white-space:nowrap; vertical-align:middle; }
 .trades tr:has(+ .note) td { border-bottom:0; padding-bottom:0; }
 .trades .note td { color:var(--muted); font-size:11px; padding-top:0; }
 .scroll { overflow-x:auto; }
@@ -118,7 +124,8 @@ details.kind > summary { font-size:15px; background:var(--soft); border:0;
   .long td { font-size:7.5pt; line-height:1.3; padding:1px 6px; }
   .trades .note td { font-size:6.5pt; } .note { break-before:avoid; }
   .trades th { font-size:6.5pt; }
-  .trades .group td { font-size:8pt; }
+  /* Fünfstellige Summen passen sonst nicht in die Spalte. */
+  .trades .group td { font-size:8pt; } .trades .group td.num { font-size:6.5pt; }
   .form td { font-size:9pt; padding:1px 8px; } }
 """
 
@@ -143,11 +150,15 @@ def _row(css, item, symbol, action, cells, hint, number=''):
     ``symbol`` wie bei IBKR, etwa ``SPXW 221122C04010000``. ``number``: Platz
     für die Nummer der Eröffnung, leer bei Kontrakten ohne Nummern.
     """
+    codes = '; '.join(_codes(item))
+    # „Prämie aus Vorjahr“ hat keinen Code und darf dessen Spalte mitbenutzen.
+    is_wide = not codes and item.get('source') in base.CORRECTION_LABELS
     return (
         f'<tr class="{css}">'
         f'<td>{number}{_moment(item.get("dateTime") or item.get("reportDate"))}</td>'
         f'<td>{_text(" ".join(str(symbol or "").split()))}</td>'
-        f'<td>{_text(action)}</td><td>{_text("; ".join(_codes(item)))}</td>'
+        + (f'<td colspan="2">{_text(action)}</td>' if is_wide
+           else f'<td>{_text(action)}</td><td>{_text(codes)}</td>')
         + ''.join(cells) + '</tr>'
         + _note(hint, ' counterpart' if css == 'counterpart' else ''))
 
@@ -315,13 +326,16 @@ def _trade_rows(trades, multiplier, corrections):
 def _correction_rows(rows, trades, multiplier):
     lines = []
     daily_rates = [r for r in rows if r['source'] == 'tageskurs_korrektur']
+    # Wie „Prev. Period“ in Flex2Excel: die Prämie des Vorjahres. Sie hängt an
+    # der Schließung, sofern diese das einzige Geschäft darüber ist.
+    is_below_closing = len(trades) == 1 and trades[0].get('source') != 'zufluss'
+    prior = 'prior branch' if is_below_closing else 'prior'
     for row in rows:
         if row['source'] == 'tageskurs_korrektur':
             continue
         quantity = abs(safe_float(row.get('quantity'), 0.0))
         lines.append(_row(
-            # Wie „Prev. Period“ in Flex2Excel: die Prämie des Vorjahres.
-            'prior' if row['source'] == 'zufluss_korrektur' else 'correction',
+            prior if row['source'] == 'zufluss_korrektur' else 'correction',
             row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
             [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
              '<td></td>' * 4, _euro_cells([row])],

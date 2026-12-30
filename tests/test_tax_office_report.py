@@ -650,14 +650,27 @@ def test_opening_part_of_a_trade_that_also_closes_is_marked_as_opening():
     assert opening[3] == 'O'
 
 
-def test_contracts_are_sorted_by_symbol_with_call_and_put_last():
+def test_contracts_are_sorted_as_their_symbol_reads():
     symbols = ['SPXW  240201P04000000', 'SPXW  240102C04755000',
                'SPXW  240102P04715000', 'SPXW  240102C04715000']
     html = _direct({'Topf2': [
         {'symbol': symbol, 'assetCategory': 'OPT', 'source': 'trades', 'pnl_eur': 1.0}
         for symbol in symbols]}, group_key=lambda row: 'SPXW')
     assert [cells[1][5:] for css, cells in _rows(html) if css == 'closing'] == [
-        '240102C04715000', '240102P04715000', '240102C04755000', '240201P04000000']
+        '240102C04715000', '240102C04755000', '240102P04715000', '240201P04000000']
+
+
+def test_premium_of_prior_year_hangs_below_its_only_closing():
+    """Sonst stünde sie unter einem anderen Geschäft, etwa einer offenen Position."""
+    option = {'symbol': 'XYZ', 'assetCategory': 'OPT', 'pnl_eur': 1.0}
+    prior = {**option, 'source': 'zufluss_korrektur'}
+    closing = {**option, 'source': 'trades', 'buySell': 'BUY', 'openClose': 'C'}
+    still_open = {**option, 'source': 'zufluss', 'buySell': 'STO', 'openClose': 'O'}
+    for trades, expected in (([closing], 'prior branch'), ([closing] * 2, 'prior'),
+                             ([closing, still_open], 'prior')):
+        html = _direct({'Topf2': [*trades, prior]})
+        assert re.findall(r'<tr class="(prior[^"]*)"', html) == [expected]
+        assert '<td colspan="2">Prämie aus Vorjahr</td>' in html
 
 
 def test_multiplier_does_not_depend_on_the_order_of_the_rows():

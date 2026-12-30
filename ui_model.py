@@ -39,7 +39,7 @@ from etf_classification import (
 # then recomputed instead of rendered.
 SCHEMA_VERSION = 55  # Wechselkurs-Korrektur nennt ihre Schließung.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 35  # Aufstellung mit IBKR-Wert und Zuordnung der Eröffnungen.
+VIEW_SCHEMA_VERSION = 36  # Aufstellung in der Reihenfolge der Symbole.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
