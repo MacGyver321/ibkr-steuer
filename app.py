@@ -6229,6 +6229,7 @@ def _build_export_trade_details():
                 'symbol': lot.get('symbol', ''),
                 'description': note,
                 'correction_rates': _correction_rates(lot),
+                'closingTransactionID': lot.get('closingTransactionID', ''),
                 'isin': lot.get('isin', ''),
                 'assetCategory': lot.get('assetCategory', ''),
                 'subCategory': lot.get('subCategory', ''),

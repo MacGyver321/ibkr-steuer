@@ -8341,6 +8341,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                      - transfer_pnl_correction_raw),
             'proceeds': safe_float(t.get('proceeds'), 0),
             'fifoPnlRealized': pnl_raw,
+            # Nur Nachweis: Ergebnis wie im Kontoauszug, vor jeder Korrektur.
+            'pnl_booked_raw': safe_float(t.get('fifoPnlRealized'), 0.0),
             'fxRateToBase': fx_to_base,
             'ibCommission': safe_float(t.get('ibCommission'), 0),
             # Nur Nachweis in den HTML-Berichten
@@ -10636,6 +10638,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'underlyingSymbol': lot.get('underlyingSymbol', ''),
             'source': 'tbill_maturity',
             # Nur Nachweis, wie bei den Schließungen aus den Trades.
+            'transactionID': lot['closingTransactionID'],
             'openings': tbill_openings.get(lot['closingTransactionID'], []),
         })
     if tbill_maturity_events:
@@ -11877,6 +11880,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'assetCategory': category,
                 'subCategory': sub,
                 'openDateTime': open_dt,
+                'closingTransactionID': lot.get('closingTransactionID') or '',
                 'reportDate': (lot.get('reportDate') or lot.get('dateTime') or '')[:10],
                 'quantity': lot.get('quantity', ''),
                 'cost': cost_raw,

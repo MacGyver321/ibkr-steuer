@@ -37,9 +37,9 @@ from etf_classification import (
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 54  # Prüffälle zur Kaufsteuer aus Vorjahren ergänzt.
+SCHEMA_VERSION = 55  # Wechselkurs-Korrektur nennt ihre Schließung.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 34  # Geschäfte je Wertpapier zeitlich geordnet.
+VIEW_SCHEMA_VERSION = 35  # Aufstellung mit IBKR-Wert und Zuordnung der Eröffnungen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

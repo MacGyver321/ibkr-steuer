@@ -41,10 +41,11 @@ UNPROVEN_TRADES = (
     'closing_execution_unlinked', 'tageskurs_kaufkurs_ersatz',
     'fx_rate_parse_failures')
 COLUMNS = (  # Überschrift, Breite in Prozent, Zahl
-    ('Datum, Zeit', 13, False), ('Symbol', 15, False), ('Vorgang', 15, False),
-    ('Code', 5, False), ('Stück', 5, True), ('Multiplikator', 8, True),
-    ('Kurs', 7, True), ('Gebühr', 6, True), ('Ergebnis', 9, True),
-    ('Wechselkurs', 8, True), ('Ergebnis EUR', 9, True),
+    ('Datum, Zeit', 14, False), ('Symbol', 13, False), ('Vorgang', 9, False),
+    ('Code', 4, False), ('Stück', 5, True), ('Multiplikator', 7, True),
+    ('Kurs', 6, True), ('Gebühr', 5, True), ('Ergebnis', 9, True),
+    ('Wechselkurs', 7, True), ('laut IBKR EUR', 7, True),
+    ('Korrektur EUR', 7, True), ('Ergebnis EUR', 7, True),
 )
 ROUNDING_TOLERANCE = 0.02  # EUR; Zeilen tragen fünf Nachkommastellen.
 LABEL_SPAN = 8  # Spalten vor „Ergebnis“
@@ -58,7 +59,11 @@ main { max-width:1400px; }
 .trades { font-size:12px; min-width:1100px; margin-bottom:18px; }
 .trades td, .trades th { padding-left:6px; padding-right:6px; }
 .trades .opening td { color:var(--ink); }
+.trades .lot td, .trades .ibkr { color:var(--muted); font-weight:400; }
+.trades .lot td:first-child { padding-left:16px; }
+.trades .nr { display:inline-block; min-width:2.4em; color:var(--muted); }
 .trades td:first-child { white-space:nowrap; }
+.trades th { white-space:normal; }
 .trades .contract td, .trades .group td { white-space:normal; }
 .trades .title { break-after:avoid; }
 .trades .group td { background:var(--soft); font-weight:700; font-size:14px; }
@@ -132,14 +137,15 @@ def _codes(item):
         code.strip() for code in codes.split(';') if code.strip()))
 
 
-def _row(css, item, symbol, action, cells, hint):
+def _row(css, item, symbol, action, cells, hint, number=''):
     """Eine Zeile, ein Hinweis klein darunter.
 
-    ``symbol`` wie bei IBKR, etwa ``SPXW 221122C04010000``.
+    ``symbol`` wie bei IBKR, etwa ``SPXW 221122C04010000``. ``number``: Platz
+    für die Nummer der Eröffnung, leer bei Kontrakten ohne Nummern.
     """
     return (
         f'<tr class="{css}">'
-        f'<td>{_moment(item.get("dateTime") or item.get("reportDate"))}</td>'
+        f'<td>{number}{_moment(item.get("dateTime") or item.get("reportDate"))}</td>'
         f'<td>{_text(" ".join(str(symbol or "").split()))}</td>'
         f'<td>{_text(action)}</td><td>{_text("; ".join(_codes(item)))}</td>'
         + ''.join(cells) + '</tr>'
@@ -161,9 +167,18 @@ def _counterpart_rows(item):
         item, (statement_name(item) if is_option else '') or item['symbol'])
     return [_row(
         'counterpart', item, item['symbol'], action,
-        [_plain(_number(item['quantity'])), '<td></td>',
+        [_plain(_signed(item['quantity'], item)), '<td></td>',
          _plain(_number(item['strike'] if is_option else item['tradePrice'], keep=2)),
-         '<td></td><td></td><td></td><td></td>'], hint)]
+         '<td></td>' * 6], hint)]
+
+
+def _signed(quantity, item):
+    """Stückzahl wie im Kontoauszug: Verkäufe negativ."""
+    quantity = abs(safe_float(quantity, 0.0))
+    if not quantity:
+        return ''
+    return _number(-quantity if item.get('buySell') in ('SELL', 'STO')
+                   else quantity)
 
 
 def _order(item, is_closing):
@@ -178,38 +193,123 @@ def _order(item, is_closing):
     return digits[:8] or last, digits[8:14] or last, is_closing
 
 
-def _trade_rows(row, multiplier):
-    """(Sortierschlüssel, Zeilen) je Eröffnung und für die Schließung."""
-    parts = []
-    for opening in row.get('openings') or []:
-        line = _row(
-             'opening', opening, row.get('symbol'),
-             ('Kauf' if opening['buySell'] == 'BUY' else 'Verkauf')
-             + ', Eröffnung',
-             [_plain(_number(opening['quantity'])), _plain(multiplier),
-              _plain(_number(opening['tradePrice'], keep=2)),
-              _plain(_number(opening['ibCommission'], 2, keep=2)),
-              '<td></td>', _plain(_rate(opening.get('fxRateToBase'), row)),
-              '<td></td>'],
-             base._opening_hint(opening))
-        parts.append((_order(opening, False),
-                      [line] + _counterpart_rows(opening.get('counterpart'))))
-    quantity = abs(safe_float(row.get('quantity'), 0.0))
+def _openings(trades):
+    """(Eröffnungen des Kontrakts, je Schließung deren Teilmengen).
+
+    Wurde ein Kauf in Teilen verkauft, nennt jede Schließung ihren Teil. Die
+    Transaktionsnummer von IBKR zeigt, dass es ein und derselbe Kauf ist; ohne
+    sie bleibt jeder Teil für sich.
+    """
+    openings, used = {}, []
+    for number, row in enumerate(trades):
+        parts = []
+        for position, lot in enumerate(row.get('openings') or []):
+            key = (lot['transactionID'], lot['dateTime'], lot['tradePrice']
+                   ) if lot.get('transactionID') else (number, position)
+            if key not in openings:
+                openings[key] = dict(lot)
+            else:
+                known = openings[key]
+                known['quantity'] += lot['quantity']
+                if known['ibCommission'] is not None:
+                    known['ibCommission'] += lot['ibCommission'] or 0.0
+            parts.append((key, lot))
+        used.append(parts)
+    ordered = sorted(openings.items(), key=lambda item: _order(item[1], False))
+    return dict(ordered), used
+
+
+def _opening_rows(opening, row, multiplier, number):
+    """Eine Eröffnung; ``row`` ist eine Schließung desselben Kontrakts."""
+    if 'C' in str(opening.get('openClose') or ''):
+        # Das Geschäft schloss zugleich eine andere Position; hier zählt nur dies.
+        opening = {**opening, 'openClose': 'O'}
+    return [_row(
+        'opening', opening, row.get('symbol'),
+        'Kauf' if opening['buySell'] == 'BUY' else 'Verkauf',
+        [_plain(_signed(opening['quantity'], opening)), _plain(multiplier),
+         _plain(_number(opening['tradePrice'], keep=2)),
+         _plain(_number(opening['ibCommission'], 2, keep=2)),
+         '<td></td>', _plain(_rate(opening.get('fxRateToBase'), row)),
+         '<td></td>' * 3],
+        base._opening_hint(opening), number)
+    ] + _counterpart_rows(opening.get('counterpart'))
+
+
+def _lot_rows(parts, row, numbers):
+    """Unter der Schließung: aus welchen Eröffnungen die Stücke stammen."""
+    lines = []
+    for position, (key, lot) in enumerate(parts, 1):
+        branch = '└─' if position == len(parts) else '├─'
+        lines.append(
+            f'<tr class="lot"><td colspan="4">{branch} aus #{numbers[key]}, '
+            f"{_moment(lot['dateTime'])}</td>"
+            + _plain(_signed(lot['quantity'], lot)) + '<td></td>'
+            + _plain(_number(lot['tradePrice'], keep=2)) + '<td></td>' * 2
+            + _plain(_rate(lot.get('fxRateToBase'), row)) + '<td></td>' * 3
+            + '</tr>')
+    return lines
+
+
+def _closing_rows(row, multiplier, corrections, number):
+    """Schließung oder offene Position mit ihren Wechselkurs-Korrekturen."""
+    is_open = row.get('source') == 'zufluss'
     is_trade = row.get('source') not in base.SUMMARY_ACTIONS
-    result = safe_float(row.get('fifoPnlRealized'), 0.0)
-    line = _row(
-        'open' if row.get('source') == 'zufluss' else 'closing',
+    # Eine offene Prämie nennt der Hinweis; realisiert ist hier noch nichts.
+    result = '' if is_open else (
+        f"{base.rounded(base.booked_result(row))} {row.get('currency') or ''}".strip())
+    return [_row(
+        'open' if is_open else 'closing',
         row, row.get('symbol'), base._action(row),
-        [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
+        [_plain(_signed(row.get('quantity'), row)), _plain(multiplier),
          _plain(_number(row.get('tradePrice'), keep=2) if is_trade else ''),
          _plain(_number(base._commission(row), 2, keep=2) if is_trade else ''),
-         _plain(f"{fmt_de(result)} {row.get('currency') or ''}".strip()),
-         _plain(_rate(row.get('fxRateToBase'), row)),
-         _amount(row.get('pnl_eur'))],
-        base._hint(row))
-    parts.append((_order(row, True),
-                  [line] + _counterpart_rows(row.get('counterpart'))))
-    return parts
+         _plain(result), _plain(_rate(row.get('fxRateToBase'), row)),
+         _euro_cells([row, *corrections])],
+        '. '.join(filter(None, (
+            base._hint(row), _missing_rates(corrections, [row])))), number)]
+
+
+def _euro_cells(rows):
+    """Wert laut IBKR, Korrektur und Ergebnis; die ersten beiden ergeben das dritte."""
+    known = [row['ibkr_eur'] for row in rows if row.get('ibkr_eur') is not None]
+    total = _total(rows)
+    # Ohne Wert von IBKR ist nur ausgewiesen, was eine Korrekturzeile ändert.
+    change = total - sum(known) if known else _total(
+        [row for row in rows if row.get('source') in base.CORRECTION_LABELS
+         or row.get('source') == 'zufluss'])
+    return (
+        f'<td class="num ibkr">{f"({base.rounded(sum(known))})" if known else ""}</td>'
+        + (_amount(change) if abs(change) >= 0.005 else '<td></td>')
+        + _amount(total))
+
+
+def _trade_rows(trades, multiplier, corrections):
+    """Eröffnungen und Schließungen eines Kontrakts in zeitlicher Folge.
+
+    ``corrections``: Wechselkurs-Korrekturen je Zeile. Welche Eröffnung zu
+    welcher Schließung gehört, steht nur bei mehreren Schließungen dabei; sonst
+    ist es eindeutig.
+    """
+    openings, used = _openings(trades)
+    closings = [row for row in trades if row.get('source') != 'zufluss']
+    has_numbers = len(closings) > 1 and bool(openings)
+    numbers = {key: number for number, key in enumerate(openings, 1)}
+
+    def label(text=''):
+        return f'<span class="nr">{text}</span>' if has_numbers else ''
+
+    parts = [
+        (_order(opening, False), _opening_rows(
+            opening, trades[0], multiplier, label(f'#{numbers[key]}')))
+        for key, opening in openings.items()]
+    for row, lots, changes in zip(trades, used, corrections):
+        parts.append((_order(row, True), _closing_rows(
+            row, multiplier, changes, label())
+            + (_lot_rows(lots, row, numbers) if has_numbers else [])
+            + _counterpart_rows(row.get('counterpart'))))
+    parts.sort(key=lambda part: part[0])
+    return [line for _, lines in parts for line in lines]
 
 
 def _correction_rows(rows, trades, multiplier):
@@ -224,7 +324,7 @@ def _correction_rows(rows, trades, multiplier):
             'prior' if row['source'] == 'zufluss_korrektur' else 'correction',
             row, row.get('symbol'), base.CORRECTION_LABELS[row['source']],
             [_plain(_number(quantity) if quantity else ''), _plain(multiplier),
-             '<td></td><td></td><td></td><td></td>', _amount(row['pnl_eur'])],
+             '<td></td>' * 4, _euro_cells([row])],
             row.get('description')))
         lines += _counterpart_rows(row.get('counterpart'))
     if daily_rates:
@@ -233,7 +333,7 @@ def _correction_rows(rows, trades, multiplier):
 
 
 def _daily_rate_row(corrections, trades):
-    """Eine Zeile je Kontrakt; die Kurse stehen in der Spalte darüber."""
+    """Korrekturen, die keiner Schließung zuzuordnen sind, in einer Zeile."""
     # Die Prämie des Stillhalters ist keine Veräußerung nach § 20 Abs. 4.
     law = ('§ 20 Abs. 1 Nr. 11, § 11 EStG'
            if derivative_kind(corrections[0]) == 'stillhalter'
@@ -242,8 +342,8 @@ def _daily_rate_row(corrections, trades):
     label = f"{base.CORRECTION_LABELS['tageskurs_korrektur']} ({law})"
     return (
         f'<tr class="correction"><td>{_moment(day)}</td><td></td>'
-        f'<td colspan="{len(COLUMNS) - 3}">{_text(label)}</td>'
-        f'{_amount(_total(corrections))}</tr>'
+        f'<td colspan="{len(COLUMNS) - 5}">{_text(label)}</td>'
+        f'{_euro_cells(corrections)}</tr>'
         + _note(_missing_rates(corrections, trades)))
 
 
@@ -289,6 +389,22 @@ def statement_name(item):
             f"{strike} {item['putCall'][0]}")
 
 
+def _corrections_by_trade(trades, corrections):
+    """(Wechselkurs-Korrekturen je Geschäft, übrige Korrekturen)."""
+    positions = {}
+    for position, row in enumerate(trades):
+        if row.get('transactionID'):
+            positions.setdefault(row['transactionID'], position)
+    changes, others = [[] for _ in trades], []
+    for row in corrections:
+        position = positions.get(row.get('closingTransactionID'))
+        if row['source'] == 'tageskurs_korrektur' and position is not None:
+            changes[position].append(row)
+        else:
+            others.append(row)
+    return changes, others
+
+
 def _contract(rows, category_labels):
     trades = [r for r in rows if r.get('source') not in base.CORRECTION_LABELS]
     corrections = [r for r in rows if r.get('source') in base.CORRECTION_LABELS]
@@ -297,9 +413,8 @@ def _contract(rows, category_labels):
     multiplier = max(safe_float(r.get('multiplier'), 0.0) for r in rows)
     multiplier = _number(multiplier) if multiplier > 1 else ''
     name = statement_name(named) or base._instrument(named, category_labels)
-    parts = [part for row in trades for part in _trade_rows(row, multiplier)]
-    parts.sort(key=lambda part: part[0])
-    lines = [line for _, part in parts for line in part]
+    changes, corrections = _corrections_by_trade(trades, corrections)
+    lines = _trade_rows(trades, multiplier, changes)
     return (
         f'<tbody><tr class="contract"><td colspan="{len(COLUMNS)}">{_text(name)}'
         '</td></tr>' + ''.join(lines + _correction_rows(corrections, trades, multiplier))
@@ -308,8 +423,19 @@ def _contract(rows, category_labels):
 
 def _sum_row(label, rows, css='sum'):
     """Summe unter den Zeilen, zu denen sie gehört."""
-    return (f'<tr class="{css}"><td colspan="{LABEL_SPAN + 2}">{_text(label)}</td>'
-            f'{_amount(_total(rows))}</tr>')
+    return (f'<tr class="{css}"><td colspan="{LABEL_SPAN}">{_text(label)}</td>'
+            f'{_plain(_realized(rows))}<td></td>{_euro_cells(rows)}</tr>')
+
+
+def _realized(rows):
+    """Ergebnis in der Währung des Geschäfts, zum Vergleich mit dem Kontoauszug."""
+    booked = [row for row in rows if row.get('source') != 'zufluss'
+              and row.get('source') not in base.CORRECTION_LABELS]
+    currencies = {row.get('currency') or '' for row in booked}
+    if len(currencies) != 1:
+        return ''
+    result = sum(base.booked_result(row) for row in booked)
+    return f'{base.rounded(result)} {currencies.pop()}'.strip()
 
 
 def _total(rows):
@@ -362,25 +488,20 @@ def _currency_block(currency, rows, context):
     for row in rows:
         groups[context['group_key'](row)].append(row)
     name = currency or 'ohne Angabe'
-    # Nur diese Zeilen tragen ein Ergebnis in der Währung des Geschäfts.
-    result = sum(safe_float(row.get('fifoPnlRealized'), 0.0) for row in rows
-                 if row.get('source') not in base.CORRECTION_LABELS)
     return (
         '<details class="group" open><summary>'
         f'Währung {_text(name)}{_sum(_total(rows))}</summary>{_trades_table()}'
         + ''.join(_group(group, items, context)
                   for group, items in sorted(groups.items()))
-        + f'<tbody><tr class="subtotal"><td colspan="{LABEL_SPAN}">'
-          f'Gesamt {_text(name)}</td>'
-          f"{_plain(f'{fmt_de(result)} {currency}'.strip())}<td></td>"
-          f'{_amount(_total(rows))}</tr></tbody></table></div></details>')
+        + f"<tbody>{_sum_row(f'Gesamt {name}', rows, 'subtotal')}</tbody>"
+          '</table></div></details>')
 
 
 def _section(anchor, title, rows, context):
     shown = [row for row in rows if not row.get('is_minor')]
     body = ''.join(_currency_block(currency, items, context)
                    for currency, items in _by_currency(shown))
-    label = f'<td colspan="{LABEL_SPAN + 2}">'
+    label = f'<td colspan="{len(COLUMNS) - 1}">'
     return (
         f'<h2 id="{anchor}">{_text(title)}</h2>{_sum(_total(rows))}{body}'
         f'{_trades_table(with_head=False)}<tbody>'
@@ -818,8 +939,8 @@ def _method(context, rows_by_topf):
             'dem Wechselkurs ihres Handelstags in Euro umgerechnet (§ 20 Abs. 4 '
             'Satz 1 EStG).' + (
                 ' Der Unterschied zur Umrechnung des Brokers, der nur einen '
-                'Wechselkurs je Geschäft verwendet, steht in der Zeile '
-                '„Wechselkurs-Korrektur“.'
+                'Wechselkurs je Geschäft verwendet, steht in der Spalte '
+                '„Korrektur EUR“.'
                 if any(row.get('source') == 'tageskurs_korrektur'
                        and not row.get('is_minor') for row in rows) else '')
             if 'tageskurs' not in switched_off else
@@ -867,11 +988,19 @@ def _legend(rows_by_topf):
     known = ''.join(f'<tr><td>{code}</td><td>{label}</td></tr>'
                     for code, label in CODES.items() if code in used)
     other = sorted(used - CODES.keys())
+    has_ibkr_value = any(row.get('ibkr_eur') is not None
+                         for rows in rows_by_topf.values() for row in rows)
     return (
         '<h2 id="spalten">Erläuterung der Codes</h2>'
         '<p>Die Codes stammen von Interactive Brokers. Im Kontoauszug ist ein '
         'Geschäft im Abschnitt „Transaktionen“ über Name, Datum, Stück und Kurs '
-        'zu finden. Orange Zeilen zeigen bei Andienung und Ausübung die '
+        'zu finden, Verkäufe haben dort wie hier eine negative Stückzahl. '
+        + ('„Laut IBKR EUR“ in Klammern ist das Ergebnis je Wertpapier aus der '
+           'Übersicht zur realisierten und unrealisierten Performance; mit der '
+           '„Korrektur EUR“ ergibt es das steuerliche Ergebnis. '
+           if has_ibkr_value else '') + 'Hat ein '
+        'Wertpapier mehrere Schließungen, nennt die Zeile darunter die Nummer '
+        'der Eröffnung, aus der die Stücke stammen. Orange Zeilen zeigen bei Andienung und Ausübung die '
         'Gegenseite, also zur Aktie die Option und zur Option die Aktie. Der '
         'Kurs ist dort der Basispreis; sie zählen nicht zum Ergebnis. Orange sind '
         'auch Prämien von Optionen, die über einen Jahreswechsel offen waren; '

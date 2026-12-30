@@ -6,6 +6,7 @@ Excel-Exports. Die Seiten stehen für sich: keine Verweise ins Netz, ein festes
 Skript nur zum Auf- und Zuklappen und für die Kopfleiste.
 """
 
+import re
 from collections import defaultdict
 from html import escape
 
@@ -197,10 +198,7 @@ def _action(row):
     reason = _close_reason(row)
     if row.get('assetCategory') in OPTION_CATEGORIES and reason:
         return reason
-    is_buy = row.get('buySell') == 'BUY'
-    if row.get('openClose') == 'O':
-        return 'Kauf, Eröffnung' if is_buy else 'Verkauf, Eröffnung'
-    return 'Kauf, Schließung' if is_buy else 'Verkauf, Schließung'
+    return 'Kauf' if row.get('buySell') == 'BUY' else 'Verkauf'
 
 
 def _hint(row):
@@ -208,12 +206,20 @@ def _hint(row):
     if row.get('source') in SUMMARY_SOURCES:
         hints.append(SUMMARY_SOURCES[row['source']])
     if row.get('source') == 'zufluss':
-        hints.append(row.get('description'))
+        premium = safe_float(row.get('fifoPnlRealized'), 0.0)
+        hints.append(', '.join(filter(None, (
+            row.get('description'),
+            f"{fmt_de(premium)} {row.get('currency') or ''}".strip()
+            if premium else ''))))
     reason = _close_reason(row)
     if reason and row.get('assetCategory') not in OPTION_CATEGORIES:
         hints.append(f'Lieferung aus {reason}')
     if row.get('stillhalter_adjusted'):
-        hints.append('Optionsprämie aus der Andienung herausgerechnet, sie '
+        premium = (booked_result(row) - safe_float(row.get('fifoPnlRealized'), 0.0)
+                   - safe_float(row.get('invstg_basis_adjustment_raw'), 0.0))
+        amount = (f"von {fmt_de(premium)} {row.get('currency') or ''}".strip() + ' '
+                  if abs(premium) >= 0.005 else '')
+        hints.append(f'Optionsprämie {amount}aus der Andienung herausgerechnet, sie '
                      'zählt zu den Stillhaltergeschäften im Jahr des '
                      'Optionsverkaufs')
     if row.get('transfer_adjusted'):
@@ -264,13 +270,22 @@ def counterpart_text(item, name):
     return f'{side} durch {reason}', name
 
 
+def _symbol_key(symbol):
+    """Symbol zum Sortieren; bei Optionen Call und Put hinter dem Basispreis."""
+    symbol = ' '.join(str(symbol).split())
+    option = re.fullmatch(r'(\S+) (\d{6})([CP])(\d{8})', symbol)
+    if not option:
+        return (symbol,)
+    root, expiry, side, strike = option.groups()
+    return root, expiry, strike, side
+
+
 def _by_contract(rows, name):
-    """Zeilen je Wertpapier oder Kontrakt, in zeitlicher Reihenfolge."""
+    """Zeilen je Wertpapier oder Kontrakt, nach Symbol geordnet."""
     contracts = defaultdict(list)
     for row in rows:
         contracts[row.get('symbol') or name].append(row)
-    return sorted(contracts.values(), key=lambda items: min(
-        str(r.get('dateTime') or r.get('reportDate') or '') for r in items))
+    return [contracts[symbol] for symbol in sorted(contracts, key=_symbol_key)]
 
 
 def _form_table(context):
@@ -313,6 +328,34 @@ def _form_table(context):
         for title, items in tables)
 
 
+def rounded(value):
+    """Betrag mit zwei Stellen, ohne Minus vor der Null."""
+    return fmt_de(round(value, 2) or 0.0)
+
+
+def booked_result(row):
+    """Ergebnis in der Währung des Geschäfts, wie der Kontoauszug es zeigt.
+
+    ``fifoPnlRealized`` ist bei angedienten Aktien schon um die Prämie bereinigt.
+    """
+    return safe_float(
+        row.get('pnl_booked_raw', row.get('fifoPnlRealized')), 0.0)
+
+
+def _ibkr_result(row, base_currency):
+    """Ergebnis in Euro, wie der Kontoauszug es zeigt; None, wenn er keines hat.
+
+    Offene Optionen führt IBKR nicht als realisiert, und ein Konto in anderer
+    Basiswährung nennt keinen Eurobetrag.
+    """
+    if (base_currency != 'EUR' or row.get('source') == 'zufluss'
+            or row.get('source') in CORRECTION_LABELS
+            or row.get('fifoPnlRealized') in (None, '')):
+        return None
+    rate = 1.0 if row.get('currency') == 'EUR' else row.get('fxRateToBase')
+    return booked_result(row) * safe_float(rate, 0.0) if rate else None
+
+
 def display_rows(rows_by_topf, base_currency):
     """Zeilen, wie die Aufstellung sie zeigt.
 
@@ -325,6 +368,7 @@ def display_rows(rows_by_topf, base_currency):
 
     return {topf: [
         {**with_rate(row), 'topf': topf,
+         'ibkr_eur': _ibkr_result(row, base_currency),
          'openings': [with_rate(item) for item in row.get('openings') or []],
          'pnl_eur': row.get('pnl_before_exemption_eur', row.get('pnl_eur') or 0)}
         for row in rows] for topf, rows in rows_by_topf.items()}

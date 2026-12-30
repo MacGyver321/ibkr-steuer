@@ -94,8 +94,8 @@ def _contracts(html):
 def test_opening_and_closing_stand_together():
     bought_back, = [c for c in _contracts(_html(_body())) if '21MAR25 40 P' in c]
     assert bought_back.count('|XYZ P40|') == 2  # IBKR-Symbol je Vorgang
-    opening = bought_back.index('Verkauf, Eröffnung')
-    closing = bought_back.index('Kauf, Schließung')
+    opening = bought_back.index('|Verkauf|')
+    closing = bought_back.index('|Kauf|')
     assert opening < closing
     assert '03.03.2025' in bought_back[:opening]
     assert '|2,50|' in bought_back[opening:closing]
@@ -128,7 +128,7 @@ def test_fee_includes_later_corrections():
     before, after = (
         next(c for c in _contracts(at.session_state['export_cache']['tax_office'])
              if '21MAR25 40 P' in c) for at in (plain, corrected))
-    split = after.index('Kauf, Schließung')
+    split = after.index('|Kauf|')
     assert '|-0,60|' in after[:split]
     assert '|-1,75|' in after[split:]
     assert before.count('|-1,00|') == 2 and '|-1,00|' not in after
@@ -183,7 +183,10 @@ def test_assignment_links_premium_and_shares():
     assert '|Kauf durch Andienung|' in premium
     shares, = [c for c in contracts if 'XYZ CORP' in c]
     assert '500,00' in shares, contracts
-    assert 'Optionsprämie aus der Andienung herausgerechnet' in shares
+    assert 'Optionsprämie von 199,00 EUR aus der Andienung herausgerechnet' in shares
+    # Kontoauszug 699, davon 199 Prämie, bleibt steuerlich 500.
+    assert '|699,00 EUR|' in shares and '|(699,00)|' in shares
+    assert '|-199,00|' in shares
     targets = set(re.findall(r'id="([^"]+)"', html))
     assert set(re.findall(r'href="#([^"]+)"', html)) <= targets
 
@@ -235,7 +238,7 @@ def test_opening_names_its_exchange_rate():
            'openings': [_openings({'quantity': '10'},
                                   {'fxRateToBase': '0.97125'})]}
     contract, = _contracts(_direct({'Topf1': [row]}))
-    opening, closing = contract.split('Verkauf, Schließung')
+    opening, closing = contract.split('|Verkauf|')
     assert '|0,97125|' in opening and '|0,96349|' in closing
     contract, = _contracts(_direct({'Topf1': [{**row, 'currency': 'EUR'}]}))
     assert '0,97' not in contract

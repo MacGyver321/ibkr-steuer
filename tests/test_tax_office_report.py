@@ -180,8 +180,8 @@ def test_treasury_bills_have_their_own_section_with_the_purchase():
         ('Gewinne', '7,00'), ('Verluste', '0,00'), (f'Summe {title}', '7,00')]
     assert _closing_rows(html, 'Übrige Kapitalanlagen')[0] == ('Gewinne', '10,00')
     bill, = [c for c in _contracts(html) if '|B1|' in c]
-    assert '|Kauf, Eröffnung|' in bill and '|98,50|' in bill and '|-5,00|' in bill
-    assert bill.index('Kauf, Eröffnung') < bill.index('Rückzahlung')
+    assert '|Kauf|' in bill and '|98,50|' in bill and '|-5,00|' in bill
+    assert bill.index('|Kauf|') < bill.index('Rückzahlung')
     composition = html.split('id="zusammensetzung"')[1].split('</table>')[0]
     row = re.search(r'<td>T-Bills.*?</tr>', composition).group()
     assert '7,00' in row and '<td>19</td>' in row
@@ -250,7 +250,7 @@ def test_every_trade_is_found_by_time_and_code_of_the_statement():
             for row in re.findall(r'<tr class="(?:opening|closing)">.*?</tr>', report)]
     opening, closing = [
         row for row in rows if '|1,20|' in row or 'Verfall' in row]
-    assert opening.startswith('|03.03.2022, 10:00:00|XYZ P42|Kauf, Eröffnung|O|')
+    assert opening.startswith('|03.03.2022, 10:00:00|XYZ P42|Kauf|O|')
     assert closing.startswith('|05.03.2022, 11:00:00|XYZ P42|Verfall|C; Ep|')
     assert 'Report-Date' not in report
     assert '<td>Ep</td><td>Verfall (Expired)</td>' in report
@@ -445,7 +445,7 @@ def test_correction_names_the_law_instead_of_rates_from_the_column():
     row, = re.findall(r'<tr class="correction">.*?</tr>', html)
     cells = re.findall(r'<td[^>]*>([^<]*)</td>', row)
     assert cells == ['03.02.2025', '', 'Wechselkurs-Korrektur (§ 20 Abs. 4 EStG)',
-                     '1,00']
+                     '', '1,00', '1,00']
     assert _notes(html) == []
 
 
@@ -499,7 +499,8 @@ def test_multiplier_has_a_column_and_notes_a_line_of_their_own():
 def _times(html):
     """Uhrzeit und Klasse der Geschäfte in der Reihenfolge der Aufstellung."""
     return [(time, css) for css, time in re.findall(
-        r'<tr class="(opening|closing|counterpart)"><td>[^<]*?, (\d\d:\d\d)', html)]
+        r'<tr class="(opening|closing|counterpart)"><td>(?:<span[^>]*>[^<]*</span>)?'
+        r'[^<]*?, (\d\d:\d\d)', html)]
 
 
 def test_trades_of_a_contract_are_in_order_of_time():
@@ -535,6 +536,128 @@ def test_counterpart_stays_below_its_trade_and_day_without_time_comes_last():
     html = tax_office_report._contract(rows, {})
     assert re.findall(r'<tr class="(opening|closing|counterpart)"', html) == [
         'opening', 'counterpart', 'opening', 'closing', 'closing']
+
+
+def _rows(html):
+    """(Klasse, Zellen) je Zeile der Geschäftstabellen."""
+    return [(css, re.findall(r'<td[^>]*>((?:<span.*?</span>)?[^<]*)</td>', row))
+            for css, row in re.findall(r'<tr class="(\w+)[^"]*">(.*?)</tr>', html)]
+
+
+def _bought_once_sold_twice(second_id='1'):
+    """Kauf 2 Stück zu 10 USD; verkauft zu 12 und zu 13, mit zwei Kursen."""
+    def sale(tid, day, price, lot_id, change):
+        lot = {'dateTime': '2025-01-10 10:00:00', 'buySell': 'BUY', 'quantity': 1,
+               'tradePrice': 10.0, 'ibCommission': -0.5, 'fxRateToBase': 0.9,
+               'transactionID': lot_id, 'derived': False}
+        row = {'symbol': 'ABC', 'assetCategory': 'STK', 'currency': 'USD'}
+        return [
+            {**row, 'source': 'trades', 'openClose': 'C', 'buySell': 'SELL',
+             'dateTime': f'2025-{day} 10:00:00', 'quantity': '-1', 'openings': [lot],
+             'transactionID': tid, 'fifoPnlRealized': price - 10.5,
+             'fxRateToBase': 0.8, 'pnl_eur': (price - 10.5) * 0.8},
+            {**row, 'source': 'tageskurs_korrektur', 'quantity': '1',
+             'closingTransactionID': tid, 'pnl_eur': change}]
+    return [*sale('8', '02-10', 12, '1', -1.0), *sale('9', '03-10', 13, second_id, -1.05)]
+
+
+def test_closing_names_the_openings_its_shares_come_from():
+    rows = _rows(_direct({'Topf1': _bought_once_sold_twice()}))
+    kinds = [css for css, _ in rows if css in ('opening', 'closing', 'lot')]
+    assert kinds == ['opening', 'closing', 'lot', 'closing', 'lot']
+    opening, = [cells for css, cells in rows if css == 'opening']
+    assert '>#1</span>10.01.2025, 10:00:00' in opening[0]
+    assert (opening[4], opening[7]) == ('2', '-1,00')  # ein Kauf, eine Zeile
+    first_lot = [cells for css, cells in rows if css == 'lot'][0]
+    assert first_lot[:2] == ['└─ aus #1, 10.01.2025, 10:00:00', '1']
+    assert not any(first_lot[-3:])  # zählt nicht zum Ergebnis
+
+
+def test_purchases_of_the_same_second_stay_apart():
+    rows = _rows(_direct({'Topf1': _bought_once_sold_twice(second_id='2')}))
+    assert [cells[4] for css, cells in rows if css == 'opening'] == ['1', '1']
+    assert [cells[0][:9] for css, cells in rows if css == 'lot'] == [
+        '└─ aus #1', '└─ aus #2']
+
+
+def test_single_closing_needs_no_numbers():
+    html = _direct({'Topf1': _bought_once_sold_twice()[:2]})
+    assert 'class="lot"' not in html and 'class="nr"' not in html
+
+
+def test_correction_leads_from_the_value_of_ibkr_to_the_result():
+    rows = _rows(_direct({'Topf1': _bought_once_sold_twice()}))
+    assert 'correction' not in [css for css, _ in rows]
+    assert [cells[4:5] + cells[-5:] for css, cells in rows if css == 'closing'] == [
+        ['-1', '1,50 USD', '0,8', '(1,20)', '-1,00', '0,20'],
+        ['-1', '2,50 USD', '0,8', '(2,00)', '-1,05', '0,95']]
+    total, = [cells for css, cells in rows if css == 'sum']
+    assert total == ['Summe', '4,00 USD', '', '(3,20)', '-2,05', '1,15']
+
+
+def test_open_premium_has_no_value_of_ibkr():
+    """IBKR zählt sie erst bei der Schließung als realisiert."""
+    option = {'symbol': 'XYZ', 'assetCategory': 'OPT', 'currency': 'USD',
+              'buySell': 'SELL', 'quantity': '-1', 'fxRateToBase': 0.8}
+    html = _direct({'Topf2': [
+        {**option, 'source': 'zufluss', 'fifoPnlRealized': 50.0, 'pnl_eur': 40.0,
+         'description': 'offen', 'buySell': 'STO'},
+        {**option, 'source': 'trades', 'buySell': 'BUY', 'openClose': 'C',
+         'fifoPnlRealized': 10.0, 'pnl_eur': 8.0}]})
+    rows = dict(_rows(html))
+    assert rows['open'][4] == '-1'
+    assert rows['open'][-5:] == ['', '0,8', '', '40,00', '40,00']
+    assert rows['sum'] == ['Summe', '10,00 USD', '', '(8,00)', '40,00', '48,00']
+    assert 'offen, 50,00 USD' in _notes(html)
+
+
+def test_account_in_dollar_has_no_euro_value_of_ibkr():
+    html = _direct({'Topf1': _bought_once_sold_twice()}, base_currency='USD')
+    total = dict(_rows(html))['sum']
+    assert total == ['Summe', '4,00 USD', '', '', '-2,05', '1,15']
+    assert 'Laut IBKR EUR' not in html
+    assert 'Laut IBKR EUR' in _direct({'Topf1': _bought_once_sold_twice()})
+
+
+def test_premium_taken_out_of_assigned_shares_is_named():
+    """Sonst passen Ergebnis und Ergebnis EUR beim Konto in Dollar nicht zusammen."""
+    # Eine Kapitalrückzahlung des Fonds ändert das Ergebnis auch, ist aber keine Prämie.
+    for basis, adjusted in ((0.0, 500.0), (50.0, 450.0)):
+        html = _direct({'Topf1': [{
+            'symbol': 'ABC', 'assetCategory': 'STK', 'source': 'trades',
+            'currency': 'USD', 'buySell': 'SELL', 'quantity': '-1',
+            'stillhalter_adjusted': True, 'pnl_booked_raw': 699.0,
+            'invstg_basis_adjustment_raw': basis,
+            'fifoPnlRealized': adjusted, 'pnl_eur': 450.0}]}, base_currency='USD')
+        note, = _notes(html)
+        assert note.startswith('Optionsprämie von 199,00 USD aus der Andienung')
+
+
+def test_sums_of_zero_have_no_minus():
+    rows = [{'symbol': 'ABC', 'assetCategory': 'STK', 'source': 'trades',
+             'currency': 'EUR', 'fifoPnlRealized': value, 'pnl_eur': value}
+            for value in (0.1, 0.2, -0.3, -0.001)]
+    assert '-0,00' not in _direct({'Topf1': rows})
+    assert dict(_rows(_direct({'Topf1': rows})))['sum'] == [
+        'Summe', '0,00 EUR', '', '(0,00)', '', '0,00']
+
+
+def test_opening_part_of_a_trade_that_also_closes_is_marked_as_opening():
+    rows = _bought_once_sold_twice()[:1]
+    rows[0]['openings'][0]['openClose'] = 'C;O'
+    opening, = [cells for css, cells in _rows(_direct({'Topf1': rows}))
+                if css == 'opening']
+    assert opening[3] == 'O'
+
+
+def test_contracts_are_sorted_by_symbol_with_call_and_put_last():
+    symbols = ['SPXW  240201P04000000', 'SPXW  240102C04755000',
+               'SPXW  240102P04715000', 'SPXW  240102C04715000']
+    html = _direct({'Topf2': [
+        {'symbol': symbol, 'assetCategory': 'OPT', 'source': 'trades', 'pnl_eur': 1.0}
+        for symbol in symbols]}, group_key=lambda row: 'SPXW')
+    assert [cells[1][5:] for css, cells in _rows(html) if css == 'closing'] == [
+        '240102C04715000', '240102P04715000', '240102C04755000', '240201P04000000']
 
 
 def test_multiplier_does_not_depend_on_the_order_of_the_rows():

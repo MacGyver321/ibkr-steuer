@@ -92,7 +92,7 @@ def test_bridge_leads_from_the_statement_to_the_form():
     daily, = [amount for label, amount in rows if label.startswith('Umrechnung')]
     assert daily == '100,00'
     assert 'mit dem Wechselkurs des jeweiligen Handelstags' in report['tax_office']
-    assert 'Wechselkurs-Korrektur (§ 20 Abs. 4 EStG)' in report['tax_office']
+    assert 'steht in der Spalte „Korrektur EUR“' in report['tax_office']
     assert '>0,8</td>' in report['tax_office']  # Spalte „Wechselkurs“
     assert 'umgerechnet mit 0,' not in report['tax_office']
     # Die Schuldtilgung (+4) zählt ohne geänderten Schalter nicht.
@@ -141,7 +141,7 @@ def test_trades_are_grouped_by_currency_with_subtotals():
         'tax_office']
     assert 'Währung USD' in report
     assert re.search(r'Gesamt USD</td><td class="num">200,00 USD</td><td></td>'
-                     r'<td class="num gain">280,00</td>', report)
+                     r'.*?<td class="num gain">280,00</td>', report)
 
 
 def test_open_premium_is_listed_with_the_name_of_the_statement():
