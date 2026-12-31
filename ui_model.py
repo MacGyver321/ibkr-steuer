@@ -37,9 +37,9 @@ from etf_classification import (
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 66  # Ergebnis laut Kontoauszug wie im Original.
+SCHEMA_VERSION = 67  # Dividenden, Zinsen und Quellensteuer einzeln.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 58  # Überleitung vom Kontoauszug im Export.
+VIEW_SCHEMA_VERSION = 59  # Zusammensetzung der Zeile 19 im Export.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

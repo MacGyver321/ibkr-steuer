@@ -815,7 +815,7 @@ def _statement(bookings=(), sold=(), earlier=(), assigned=()):
         return [{**premium, 'premium_raw': value, 'premium_eur': value}
                 for value in amounts]
     return {'account_id': 'A', 'toggles': {}, 'report': {
-        'cash_bookings': [
+        'income_bookings': [
             {'kind': kind, 'amount': value, 'amount_eur': value, 'date': '',
              'currency': 'EUR', 'description': ''} for kind, value in bookings],
         'audit': {'zufluss_details': rows(sold),
@@ -854,7 +854,7 @@ def test_income_folds_by_kind_and_currency():
                 'amount_eur': amount_eur, 'date': '2025-03-04',
                 'description': f'<{currency}>'}
     statement = _statement()
-    statement['report']['cash_bookings'] = [
+    statement['report']['income_bookings'] = [
         booking('dividend', 'USD', 100.0, 90.0), booking('dividend', 'CHF', 10.0, 11.0),
         booking('dividend', 'USD', 20.0, 18.0), booking('foreign_tax', 'USD', -15.0, -13.5)]
     section = tax_office_report._income(_context(statement))

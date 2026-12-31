@@ -10276,27 +10276,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     funds_processed = 0
     funds_skipped_year = 0
 
-    # Belege für die Aufstellung fürs Finanzamt: jede verwendete Buchung mit
-    # dem Betrag in Kontowährung, wie ihn der Kontoauszug nennt.
-    currency_rows = {
-        (f.get('transactionID'), f.get('activityDescription')): f
-        for f in all_funds
-        if f.get('levelOfDetail') == 'Currency' and f.get('transactionID')}
-    cash_bookings = []
-
-    def record_booking(row, kind, value_eur):
-        shown = currency_rows.get(
-            (row.get('transactionID'), row.get('activityDescription')), row)
-        cash_bookings.append({
-            'kind': kind,
-            # Der Kontoauszug nennt den Zahltag, nicht den Buchungstag.
-            'date': (row.get('date') or row.get('reportDate') or '')[:10],
-            'description': row.get('activityDescription', ''),
-            'currency': shown.get('currency', ''),
-            'amount': safe_float(shown.get('amount'), 0.0),
-            'amount_eur': value_eur,
-        })
-
     def ensure_no_invstg_income(isin):
         if isin not in no_invstg_income_by_isin:
             info = get_etf_info(isin) or {}
@@ -10307,6 +10286,30 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'wht': 0.0,
             }
         return no_invstg_income_by_isin[isin]
+
+    # Einzelne Buchungen für die Seite zu Zeile 19 und die Aufstellung fürs
+    # Finanzamt (dort auch Sollzinsen und übrige Steuern), mit dem Betrag in der
+    # Währung des Kontoauszugs. ``funds`` nennt ihn oft nur in Basiswährung.
+    _currency_rows = {
+        (f.get('transactionID'), f.get('activityDescription')): f
+        for f in all_funds
+        if f.get('levelOfDetail') == 'Currency' and f.get('transactionID')}
+    income_bookings = []
+
+    def record_booking(row, kind, value_eur):
+        shown = _currency_rows.get(
+            (row.get('transactionID'), row.get('activityDescription')), row)
+        income_bookings.append({
+            'kind': kind,
+            # Der Kontoauszug nennt den Zahltag, das Steuerjahr folgt aus dem
+            # Buchungstag.
+            'date': (row.get('date') or row.get('reportDate') or '')[:10],
+            'booked': (row.get('reportDate') or row.get('date') or '')[:10],
+            'description': row.get('activityDescription', ''),
+            'currency': shown.get('currency', ''),
+            'amount': safe_float(shown.get('amount'), 0.0),
+            'amount_eur': value_eur,
+        })
 
     for f in funds:
         code = f.get('activityCode')
@@ -12391,7 +12394,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
              'isin': (row.get('isin') or '').strip(),
              'realized': safe_float(row.get('totalRealizedPnl'), 0.0)}
             for row in load_csv(summary_path)] if has_statement_total else [],
-        "cash_bookings": cash_bookings,
         # Dasselbe für die Aufstellung (office_bridge): auch ohne Gesamtzeile,
         # dafür None statt 0, wo ein Wert im Export fehlt.
         "office_statement_summary": [
@@ -12419,6 +12421,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                  safe_float(row.get('quantity'), 0.0),
                  safe_float(row.get('realizedPL'), 0.0), row.get('code', ''))}
             for row in tax_fx_rows] if fx_source == 'xml' else [],
+        # Dividenden, Zinsen und Quellensteuer einzeln, nur für den Export.
+        "income_bookings": income_bookings,
         # Plausibility Metadata
         "audit": {
             "funds_processed": funds_processed,

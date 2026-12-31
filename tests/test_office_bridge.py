@@ -297,7 +297,7 @@ def _report(switched_off=(), variante_b=False, period=None, **audit):
         'account_id': 'U1', 'final': {'topf_1': 0, 'topf_2': 0},
         'toggles': {'invstg': 'invstg' not in switched_off,
                     'variante_b': variante_b},
-        'report': {'audit': details, 'cash_bookings': bookings,
+        'report': {'audit': details, 'income_bookings': bookings,
                    'office_statement_summary': [], 'base_currency': 'EUR'}}])
 
 

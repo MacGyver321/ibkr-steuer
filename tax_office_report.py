@@ -934,7 +934,7 @@ def _income_currency(currency, rows, table_start, show_account):
 def _bookings(context):
     return [{**row, 'account_id': item['account_id']}
             for item in context.get('statements') or []
-            for row in item['report'].get('cash_bookings') or []]
+            for row in item['report'].get('income_bookings') or []]
 
 
 def _is_variant_b(context):
