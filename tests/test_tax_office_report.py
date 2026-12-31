@@ -901,9 +901,9 @@ def test_year_change_claims_no_total_effect_for_transferred_options():
 
 def test_bridge_shows_a_sum_only_where_the_section_has_one():
     final = _final(topf_1=9.0, topf_2=1.0)
-    original = tax_office_report.statement_bridge.build_bridge
+    original = tax_office_report.office_bridge.build_bridge
     results = {'yes': {'steps': [], 'rest': 0, 'start': 10.0, 'end': 10.0}}
-    tax_office_report.statement_bridge.build_bridge = (
+    tax_office_report.office_bridge.build_bridge = (
         lambda report, _final_values, _toggles: results.get(report))
     try:
         possible, impossible = (tax_office_report._bridge({
@@ -911,7 +911,7 @@ def test_bridge_shows_a_sum_only_where_the_section_has_one():
                 'account_id': 'A', 'report': key, 'final': final,
                 'toggles': {}}]}) for key in ('yes', 'no'))
     finally:
-        tax_office_report.statement_bridge.build_bridge = original
+        tax_office_report.office_bridge.build_bridge = original
     assert _collapsed(possible) == '10,00 EUR'
     assert '</h2><span' not in impossible
 

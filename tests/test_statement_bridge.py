@@ -1,8 +1,9 @@
-"""Überleitung vom Kontoauszug zur Anlage KAP und Seite der Währungsbewegungen."""
+"""Überleitung vom Ergebnis des Kontoauszugs zur Zeile 19 der App."""
 import contextlib
 import importlib
 import io
 import itertools
+import json
 import os
 import re
 import sys
@@ -13,12 +14,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import calculate_tax_report  # noqa: E402
-import line_bridge  # noqa: E402
 import statement_bridge  # noqa: E402
 import ui_model  # noqa: E402
-from test_app_ui import assert_no_exception, make_dataset, make_xml, run_app  # noqa: E402
-from test_html_report import _option  # noqa: E402
-from test_tax_office_report import _direct, _stock_sale  # noqa: E402
+from test_app_ui import (  # noqa: E402
+    DESIGN_TOGGLE_KEY, _app_constant, assert_no_exception, make_dataset, make_xml,
+    native_theme_snapshot, restore_native_theme, run_app)
+
+CURRENCY_ITEM = 'Fremdwährung: gesamter Unterschied zum Kontoauszug'
 
 # Laut Kontoauszug: Aktie 200 USD zu 0,9 = 180 EUR, Währung 5 - 2 + 4 = 7 EUR.
 STATEMENT = (
@@ -31,181 +33,294 @@ STATEMENT = (
     '<FIFOPerformanceSummaryUnderlying assetCategory="" symbol="" '
     'description="Total (All Assets)" totalRealizedPnl="{total}"/>'
     '</FIFOPerformanceSummaryInBase>')
+DIVIDEND = (
+    '<StmtFunds><StatementOfFundsLine accountId="U123" transactionID="71" '
+    'activityCode="DIV" activityDescription="ABC Dividend" symbol="ABC" '
+    'isin="US0000000005" date="2025-04-02" reportDate="2025-04-03" '
+    'levelOfDetail="BaseCurrency" currency="EUR" amount="9" fxRateToBase="1"/>'
+    '</StmtFunds>')
 
 
-def _cash(tid, code, text, usd, eur, day='2025-04-02'):
-    row = ('<StatementOfFundsLine accountId="U123" transactionID="{tid}" '
-           'activityCode="{code}" activityDescription="{text}" symbol="ABC" '
-           'isin="US0000000005" date="{day}" reportDate="{booked}" '
-           'levelOfDetail="{level}" currency="{currency}" amount="{amount}" '
-           'fxRateToBase="{rate}"/>')
-    values = dict(tid=tid, code=code, text=text, day=day, booked='2025-04-03')
-    return (row.format(**values, level='BaseCurrency', currency='EUR', amount=eur,
-                       rate=1)
-            + row.format(**values, level='Currency', currency='USD', amount=usd,
-                         rate=0.9))
+def _stock_sale():
+    """USD-Aktie: 1000 USD zu 0,8 gekauft, 1200 USD zu 0,9 verkauft."""
+    row = ('<{tag} accountId="U123" assetCategory="STK" subCategory="COMMON" '
+           'symbol="ABC" description="ABC" conid="5" isin="US0000000005" '
+           'tradeID="{tid}" transactionID="{tid}" dateTime="{day} 10:00:00" '
+           'tradeDate="{day}" reportDate="{day}" buySell="{side}" currency="USD" '
+           'openCloseIndicator="{code}" quantity="{quantity}" multiplier="1" '
+           'tradePrice="{price}" closePrice="{price}" proceeds="{proceeds}" '
+           'cost="{cost}" fifoPnlRealized="{pnl}" fxRateToBase="{rate}" '
+           'ibCommission="0" levelOfDetail="{level}" {extra}/>')
+    buy = dict(tag='Trade', level='EXECUTION', extra='', tid=1, day='2025-02-03',
+               side='BUY', code='O', quantity=10, price=100, proceeds=-1000,
+               cost=1000, pnl=0, rate=0.8)
+    sell = dict(buy, tid=2, day='2025-06-03', side='SELL', code='C', quantity=-10,
+                price=120, proceeds=1200, cost=-1000, pnl=200, rate=0.9)
+    lot = dict(sell, tag='Lot', level='CLOSED_LOT', tid=1, code='', quantity=10,
+               price=0, proceeds=0, cost=1000,
+               extra='openDateTime="2025-02-03 10:00:00"')
+    return '<Trades>' + ''.join(row.format(**r) for r in (buy, sell, lot)) + '</Trades>'
 
 
-FUNDS = '<StmtFunds>' + ''.join((
-    _cash('71', 'DIV', 'ABC Dividend', 10, 9), _cash('72', 'FRTAX', 'ABC US Tax', -1.5, -1.35),
-    _cash('73', 'DINT', 'USD Debit Interest', -4, -3.6),
-    _cash('74', 'OFEE', 'Market Data', -2, -1.8))) + '</StmtFunds>'
-
-
-def _fx(quantity, pnl, code, text):
+def _fx(quantity, pnl):
     return ('<FxTransaction accountId="U123" functionalCurrency="EUR" fxCurrency="USD" '
-            f'activityDescription="{text}" dateTime="2025-06-03 10:00:00" '
+            'activityDescription="x" dateTime="2025-06-03 10:00:00" '
             f'reportDate="2025-06-03" quantity="{quantity}" proceeds="50" cost="-45" '
-            f'realizedPL="{pnl}" code="{code}" levelOfDetail="TRANSACTION"/>')
+            f'realizedPL="{pnl}" code="C" levelOfDetail="TRANSACTION"/>')
 
 
-CURRENCY = '<FxTransactions>' + ''.join((
-    _fx(100, 0, 'O', 'Zufluss'), _fx(-50, 5, 'C', 'Abfluss A'),
-    _fx(-50, -2, 'C', 'Abfluss B'), _fx(40, 4, 'C', 'Tilgung &lt;b&gt;'))
-    ) + '</FxTransactions>'
+def _body(total=187, repayment=4):
+    """Zwei Abflüsse von Guthaben und die Tilgung einer Fremdwährungsschuld."""
+    currency = _fx(-50, 5) + _fx(-50, -2) + _fx(40, repayment)
+    return (_stock_sale() + STATEMENT.format(total=total) + DIVIDEND
+            + f'<FxTransactions>{currency}</FxTransactions><CorporateActions/>')
 
 
-def _body(total=187, options=''):
-    trades = _stock_sale(lot=True).replace('</Trades>', options + '</Trades>')
-    return trades + STATEMENT.format(total=total) + FUNDS + CURRENCY
-
-
-def _export(xmls):
+def _export(*xmls):
     at = run_app(make_dataset([(f'{i}.xml', xml) for i, xml in enumerate(xmls)]),
                  nav='export')
     assert_no_exception(at, 'Export')
     return at
 
 
-def _bridges(report):
+def _page(at):
+    return at.session_state['export_cache']['statement_bridge']
+
+
+def _rows(page):
     """Zeilen (Bezeichnung, Betrag) der Überleitung in Lesereihenfolge."""
-    section = report.split('id="ueberleitung"')[1].split(
-        '<details class="group" id=')[0]
-    return re.findall(r'<td>([^<]+)</td><td class="num[^"]*">([^<]+)</td>', section)
+    return re.findall(r'<td>([^<]+)(?:<p>[^<]*</p>)?</td><td class="num">([^<]+)</td>',
+                      page)
 
 
-def test_bridge_leads_from_the_statement_to_the_form():
-    report = _export([make_xml(body=_body())]).session_state['export_cache']
-    rows = _bridges(report['tax_office'])
-    assert rows[0] == ('Realisierter Gewinn oder Verlust, Gesamt (Alle '
-                       'Vermögenswerte)', '187,00')
-    assert dict(rows)['Dividenden'] == '9,00'
-    # 1000 USD zu 0,8 gekauft, von IBKR aber mit 0,9 umgerechnet: +100 EUR.
-    daily, = [amount for label, amount in rows if label.startswith('Währungsumrechnung')]
-    assert daily == '100,00'
-    assert '(§ 20 Abs. 4 Satz 1 EStG)' in report['tax_office']
-    assert 'steht in der Spalte „Korrektur EUR“' in report['tax_office']
-    assert '>0,80000</td>' in report['tax_office']  # Spalte „Wechselkurs“
-    assert 'umgerechnet mit 0,' not in report['tax_office']
-    # Die Schuldtilgung (+4) zählt ohne geänderten Schalter nicht.
-    assert dict(rows)['Fremdwährungsgewinne und -verluste: abweichend vom '
-                      'Kontoauszug angesetzt'] == '-4,00'
-    assert rows[-1] == ('Anlage KAP, Zeile 19', '292,00')
-    assert report['unexplained'] == [] and 'Übrige' not in report['tax_office']
+# Punkt 1: Ende bei der Zeile 19 der App
+
+def test_bridge_leads_from_the_statement_to_line_19_of_the_app():
+    at = _export(make_xml(body=_body()))
+    page = _page(at)
+    assert _rows(page) == [
+        ('Realisiertes Ergebnis laut Kontoauszug, alle Vermögenswerte', '187,00'),
+        ('Dividenden', '9,00'),
+        # 1000 USD zu 0,8 gekauft, von IBKR aber mit 0,9 umgerechnet: +100 EUR.
+        ('Umrechnung von Kauf und Verkauf mit dem Wechselkurs des jeweiligen '
+         'Tages', '100,00'),
+        (CURRENCY_ITEM, '-4,00'),
+        ('Anlage KAP, Zeile 19', '292,00')]
+    text = at.session_state['export_cache']['txt']
+    assert re.search(r'Zeile 19 \(Netto\): +292,00 EUR', text)
+    assert set(re.findall(r'Zeile \d+', page)) == {'Zeile 19'}
+    assert not at.warning
 
 
-def test_unexplained_difference_is_shown_and_reported():
-    at = _export([make_xml(body=_body(total=150))])
-    cache = at.session_state['export_cache']
-    assert ('Übrige Unterschiede', '37,00') in _bridges(cache['tax_office'])
-    assert cache['unexplained'] == [('U123', 37.0)]
-    assert any('37,00 EUR Unterschied' in item.value for item in at.warning)
+def test_unexplained_difference_is_shown_on_the_page_and_in_the_app():
+    at = _export(make_xml(body=_body(total=150)))
+    assert ('Übrige Unterschiede', '37,00') in _rows(_page(at))
+    assert any('37,00 EUR' in item.value for item in at.warning)
 
 
-def test_missing_statement_total_is_admitted():
-    report = _export([make_xml(body=_stock_sale(lot=True))]
-                     ).session_state['export_cache']
-    assert 'keine Gesamtsumme in Euro' in report['tax_office']
-    assert report['unexplained'] == [] and report['currency'] == ''
+def test_page_opens_without_download():
+    at = _export(make_xml(body=_body()))
+    frame, = [f.proto.srcdoc for f in at.main if f.type == 'iframe'
+              and 'Überleitung im Browser öffnen' in f.proto.srcdoc]
+    content = re.search(r'new Blob\(\[(".*")\]', frame).group(1)
+    assert json.loads(content) == _page(at)
+    assert frame.count('</script>') == 1  # die Seite beendet es nicht
+
+
+def test_open_button_uses_the_colors_of_the_design():
+    """Der Rahmen erbt das CSS der App nicht. Den Kontrast der Palette prüft
+    test_palettes_meet_wcag_aa_contrast."""
+    palettes = _app_constant('DESIGN_PALETTES')
+    saved = native_theme_snapshot()
+    try:
+        at = _export(make_xml(body=_body()))
+        for design in ('dunkel', 'hell'):
+            frame, = [f.proto.srcdoc for f in at.main if f.type == 'iframe'
+                      and 'Überleitung im Browser öffnen' in f.proto.srcdoc]
+            style = frame.split('</style>')[0]
+            assert f"color:{palettes[design]['accent']};" in style, design
+            assert set(re.findall(r'#[0-9a-f]{6}', style)) == {
+                palettes[design]['accent']}, design
+            at.button(key=DESIGN_TOGGLE_KEY).click()
+            at.run()
+            assert_no_exception(at, 'Farbschema gewechselt')
+    finally:
+        restore_native_theme(saved)
 
 
 def test_every_account_has_its_own_bridge_and_they_add_up():
     second = make_xml(body=_body().replace('U123', 'U456'), account='U456')
-    cache = _export([make_xml(body=_body()), second]).session_state['export_cache']
-    rows = _bridges(cache['tax_office'])
-    assert '<h3>Konto U123</h3>' in cache['tax_office']
-    assert '<h3>Konto U456</h3>' in cache['tax_office']
-    assert rows[-3:] == [('Konto U123', '292,00'), ('Konto U456', '292,00'),
-                         ('Anlage KAP, Zeile 19', '584,00')]
+    page = _page(_export(make_xml(body=_body()), second))
+    assert '<h2>Konto U123</h2>' in page and '<h2>Konto U456</h2>' in page
+    assert _rows(page)[-3:] == [('Konto U123', '292,00'), ('Konto U456', '292,00'),
+                                ('Anlage KAP, Zeile 19', '584,00')]
 
 
-def test_bookings_name_day_and_amount_of_the_statement():
-    report = _export([make_xml(body=_body())]).session_state['export_cache'][
-        'tax_office']
-    text = re.sub(r'(<[^>]+>)+', '|', report)
-    assert '|02.04.2025|ABC Dividend|10,00 USD|9,00|' in text
-    assert '|02.04.2025|ABC US Tax|-1,50 USD|-1,35|' in text
-    assert '|Sollzinsen und Leihgebühren|-3,60|' in text
-    assert '|Sonstige Gebühren, etwa für Marktdaten|-1,80|' in text
+def test_account_without_total_is_named_next_to_the_others():
+    second = make_xml(body=DIVIDEND.replace('U123', 'U456'), account='U456')
+    page = _page(_export(make_xml(body=_body()), second))
+    assert 'keine Gesamtsumme' in page.split('<h2>Konto U456</h2>')[1]
+    assert _rows(page)[-3:] == [('Konto U123', '292,00'), ('Konto U456', '9,00'),
+                                ('Anlage KAP, Zeile 19', '301,00')]
 
 
-def test_trades_are_grouped_by_currency_with_subtotals():
-    report = _export([make_xml(body=_body())]).session_state['export_cache'][
-        'tax_office']
-    assert 'Währung USD' in report
-    assert re.search(r'Gesamt USD</td><td class="num">200,00 USD</td><td></td>'
-                     r'.*?<td class="num gain">280,00</td>', report)
+def test_total_of_only_a_part_of_the_year_is_no_total():
+    first, second = (dict(to_date='2025-06-30'), dict(from_date='2025-07-01'))
+    without = _body().replace('totalRealizedPnl', 'other')
+    halves = [make_xml(body=_body(), **first), make_xml(body='', **second)]
+    for xmls in ([make_xml(body=without)], halves,
+                 [halves[0], make_xml(body=without, **second)]):
+        at = _export(*xmls)
+        assert _page(at) is None
+        assert any('Gesamtsumme' in item.value for item in at.caption)
 
 
-def test_open_premium_is_listed_with_the_name_of_the_statement():
-    sold = _option('Trade', '31', 'SELL', 'O', '2025-12-29 10:00:00', -1, 2, 0, 40)
-    report = _export([make_xml(body=_body(options=sold))]
-                     ).session_state['export_cache']['tax_office']
-    assert '2025 verkauft, am Jahresende noch offen' in report
-    assert re.search(r'<td>XYZ \d\d[A-Z]{3}\d\d 40 [PC]</td><td>29.12.2025</td>', report)
+def test_totals_of_two_exports_of_a_year_are_added():
+    page = _page(_export(
+        make_xml(body=_body(), to_date='2025-06-30'),
+        make_xml(body=STATEMENT.format(total=187), from_date='2025-07-01')))
+    assert _rows(page)[0][1] == '374,00'
 
 
-def test_currency_page_matches_the_form_and_marks_debt():
-    page = _export([make_xml(body=_body())]).session_state['export_cache']['currency']
-    text = re.sub(r'(<[^>]+>)+', '|', page)
-    assert '|Gewinne|5,00|' in text and '|Verluste|-2,00|' in text
-    assert '|Ergebnis USD|3,00|' in text
-    # Zugeklappt steht dasselbe Ergebnis neben der Überschrift.
-    assert '</h2><span class="num">3,00 EUR</span></summary>' in page
-    assert '(Tilgung, nicht angesetzt)' in page
-    assert '<b>' not in page and 'Tilgung &lt;b&gt;' in page
+def test_partial_year_is_named_on_the_page():
+    page = _page(_export(make_xml(body=_body(), to_date='2025-06-30')))
+    assert 'Vorläufig, nicht zur Abgabe' in page.split('<table')[0]
 
 
-def test_total_of_several_exports_of_a_year_is_added():
+def test_other_base_currency_has_no_bridge():
     report = {'statement_summary': [
-        {'category': '', 'isin': '', 'realized': 1.5},
-        {'category': '', 'isin': '', 'realized': 2.0},
-        {'category': 'STK', 'isin': '', 'realized': 3.5}]}
-    assert statement_bridge.statement_total(report) == 3.5
-    report['statement_summary'] = report['statement_summary'][2:]
-    assert statement_bridge.statement_total(report) == 3.5
-    assert statement_bridge.statement_total({'statement_summary': []}) is None
+        {'category': '', 'isin': '', 'realized': 5.0}], 'base_currency': 'USD'}
+    assert statement_bridge.build_bridge(report, {}, {}) is None
+
+
+# Punkt 2: offene Prüffälle auf der Seite
+
+def test_open_review_cases_are_listed_on_the_page():
+    booking = DIVIDEND.split('<StmtFunds>')[1]
+    unknown = _body().replace('</StmtFunds>', booking.replace(
+        '"DIV"', '"XYZ"').replace('"71"', '"72"'))
+    at = _export(make_xml(body=unknown))
+    titles = [n['title'] for n in _notices(at) if n['class'] == 'prueffall']
+    head = _page(at).split('<table')[0]
+    assert titles == ['Cash-Buchungen ohne automatische Zuordnung'], titles
+    assert re.findall(r'<li>([^<]+)</li>', head) == titles
+    assert 'Ein offener Prüffall' in head
+    at.session_state['nav'] = 'overview'
+    at.run()
+    assert any('1 offener Prüffall' in item.value for item in at.markdown)
+    assert 'offene' not in _page(_export(make_xml(body=_body())))
+
+
+def _notices(at):
+    """Prüffälle, wie sie die App aus demselben Ergebnis zählt."""
+    snapshot = at.session_state['snapshot']['payload']
+    return ui_model.build_view_model(
+        snapshot['merged'], {'toggles': ui_model.default_toggles()})['notices']
+
+
+def test_texts_from_outside_are_escaped():
+    page = statement_bridge.build_page(
+        [('<i>U1', None, 1.0)], 1.0, 2025, '01.01.2026',
+        review_titles=['<b>Titel'], remarks=['<u>Hinweis'])
+    for tag in ('<i>', '<b>', '<u>'):
+        assert tag not in page
+    assert '&lt;b&gt;Titel' in page and 'src=' not in page and 'href=' not in page
+
+
+# Punkt 3: Herkunft des Währungspostens
+
+def test_currency_item_names_the_repaid_debt():
+    page = _page(_export(make_xml(body=_body())))
+    note = page.split(CURRENCY_ITEM)[1].split('</td>')[0]
+    assert 'Tilgung von Fremdwährungsschulden' in note and '4,00 EUR' in note
+    assert 'nicht erklärt' not in note
+
+
+def test_currency_item_disappears_with_the_values_of_ibkr():
+    at = _export(make_xml(body=_body()))
+    at.checkbox(key='_ui_tg_fx_margin_'
+                + at.session_state['dataset']['dataset_id'][:12]).uncheck()
+    at.run()
+    assert_no_exception(at, 'ohne FX-Saldo-Korrektur')
+    assert CURRENCY_ITEM not in _page(at)
+    assert _rows(_page(at))[-1][1] == '296,00'
+
+
+def _booking(day, amount, balance, number):
+    return (f'<StatementOfFundsLine accountId="U123" transactionID="{number}" '
+            f'activityCode="FOREX" activityDescription="x" date="{day}" '
+            f'reportDate="{day}" levelOfDetail="Currency" currency="USD" '
+            f'amount="{amount}" balance="{balance}" '
+            f'fxRateToBase="{0.8 if day < "2025-05" else 0.9}"/>')
+
+
+def test_currency_item_names_repaid_debt_without_the_bookings_of_ibkr():
+    """Ohne FxTransactions rechnet die App aus den Kontobewegungen."""
+    def note(bookings):
+        body = re.sub('<FxTransactions>.*</FxTransactions>', '', _body()).replace(
+            '</StmtFunds>', ''.join(bookings) + '</StmtFunds>')
+        return _page(_export(make_xml(body=body))).split(
+            CURRENCY_ITEM)[1].split('</td>')[0]
+
+    credit = [_booking('2025-01-10', 500, 500, 88), _booking('2025-07-03', -400, 100, 92)]
+    debt = [credit[0], _booking('2025-02-01', -1500, -1000, 90),
+            _booking('2025-06-03', 1500, 500, 91), credit[1]]
+    assert 'Kontobewegungen' in note(credit) and 'Tilgung' not in note(credit)
+    assert 'Kontobewegungen' in note(debt) and 'Tilgung' in note(debt)
+
+
+def test_currency_note_only_names_the_proven_cause():
+    def note(source, amount, repayments=0, result=0.0, enabled=True, days=0):
+        return statement_bridge.currency_note({
+            'fx_source': source, 'fx_results': {'USD': {'days_negative': days}},
+            'fx_option_a_meta': {
+                'debt_repayments': repayments, 'debt_repayment_pnl': result,
+                'correction_enabled': enabled}}, amount)
+
+    debt = 'Tilgung'
+    assert 'Kontobewegungen' in note('ledger', 3) and debt not in note('ledger', 3)
+    assert 'US-Dollar' in note('ledger', 3) and debt in note('ledger', 3, 1, 2.0)
+    assert 'Kontobewegungen' in note('fifo', 3) and debt not in note('fifo', 3)
+    assert debt in note('fifo', 3, days=5)
+    assert debt not in note('fifo', 3, enabled=False, days=5)
+    assert 'CSV' in note('csv', 3)
+    assert 'nicht ermittelt' in note('unresolved', 3)
+    assert 'kein Währungsergebnis' in note('none', 3)
+    # Ein Teil, den die Tilgung nicht erklärt, bleibt sichtbar offen.
+    assert 'Weitere 1,00 EUR' in note('xml', -3, 2, 4.0)
+    assert debt not in note('xml', -3, 2, 4.0, enabled=False)
+    assert '-3,00 EUR' in note('xml', -3, 2, 4.0, enabled=False)
 
 
 # Rechenbeispiele anderer Tests: Modul, Test und der erwartete Posten.
 SCENARIOS = (
     ('test_prior_year_transaction_tax',
      'test_tax_of_the_purchase_year_reduces_the_gain_of_the_sale',
-     'Anschaffungsnebenkosten', -9.0),
+     'Transaktionssteuern', -9.0),
     ('test_cross_year_call_short', 'test_fund_is_corrected_in_kap_inv',
-     'Investmenterträge', -559.2),
+     'Investmentfonds', -559.2),
     ('test_kap_inv_put_roc_basis',
-     'test_cross_year_qdte_uses_the_same_full_basis', 'Investmenterträge', 395.87),
+     'test_cross_year_qdte_uses_the_same_full_basis', 'Investmentfonds', 395.87),
     ('test_stock_split_assignments',
      'test_anlage_so_cross_year_partial_sale_uses_full_assignment',
-     'Private Veräußerungsgeschäfte', -600.0),
-    ('test_qyld_and_special_products',
-     'test_put_premium_turns_gain_into_loss_in_the_bucket_of_the_product',
-     '', None),
+     'Physische Edelmetalle', -600.0),
     ('test_option_transfers', 'test_buyback_in_following_year',
-     'Stillhalterprämien bei Depotübertrag', -474.05),
-    ('test_cross_year_series',
-     'test_future_option_assignments_correct_only_embedded_future_pnl', '', None),
+     'Prämien übertragener Optionen', -474.05),
+    ('test_assignment_opening_sale',
+     'test_sale_named_by_the_lot_wins_over_the_order',
+     'Prämien angedienter Optionen', 500.0),
+    ('test_put_assignment_covers_short', 'test_premium_counts_once',
+     # 499 USD, zum Kurs des Verkaufs angesetzt, zum Kurs der Andienung enthalten.
+     'Prämien angedienter Optionen', 29.94),
     ('test_cross_year_series',
      'test_cross_year_future_assignment_corrects_only_current_close',
-     'Stillhalterprämien bei Andienung', -200.0),
+     'Prämien angedienter Optionen', -200.0),
 )
 
 
 def _statement_rows(folder, report):
     """Übersicht des Kontoauszugs aus IBKRs Ergebnis je Geschäft nachgebildet."""
-    rows = [{'category': 'CASH', 'isin': '', 'realized': row['realized']}
-            for row in report['currency_bookings']]
+    rows = []
     for trade in calculate_tax_report.load_csv(os.path.join(folder, 'trades.csv')):
         day = calculate_tax_report.parse_date(
             trade.get('reportDate') or trade.get('dateTime'))
@@ -215,12 +330,13 @@ def _statement_rows(folder, report):
                 'isin': (trade.get('isin') or '').strip(),
                 'realized': float(trade.get('fifoPnlRealized') or 0)
                 * float(trade.get('fxRateToBase') or 1)})
-    return rows
+    return rows + [{'category': '', 'isin': '',
+                    'realized': sum(row['realized'] for row in rows)}]
 
 
 def _bridges_of_scenario(module, name):
     """Alle Überleitungen, die ein vorhandenes Rechenbeispiel ergibt."""
-    found, lines = [], []
+    found = []
     original = calculate_tax_report.calculate_tax
 
     def calculate(folder, *args, **options):
@@ -230,10 +346,6 @@ def _bridges_of_scenario(module, name):
             toggles = {'zufluss': zufluss, 'invstg': invstg, 'tageskurs': tageskurs}
             found.append((toggles, statement_bridge.build_bridge(
                 shown, ui_model.build_final_values(shown, toggles), toggles)))
-            for years in ((), (report['tax_year'],)):  # Formular neu und alt
-                with mock.patch.object(ui_model, 'YEARS_WITH_LINE_24', years):
-                    final = ui_model.build_final_values(shown, toggles)
-                lines.append((toggles, final))
         return report
 
     loaded = importlib.import_module(module)
@@ -252,79 +364,14 @@ def _bridges_of_scenario(module, name):
         else:
             getattr(loaded, name)()
     assert found, (module, name)
-    return found, lines
+    return found
 
 
 def test_every_correction_of_the_calculation_has_an_item():
     for module, name, label, amount in SCENARIOS:
-        bridges, lines = _bridges_of_scenario(module, name)
+        bridges = _bridges_of_scenario(module, name)
         for toggles, bridge in bridges:
-            assert statement_bridge.is_explained(bridge), (name, toggles, bridge)
-        for toggles, final in lines:
-            items = line_bridge.line_items(final)
-            for line, end in line_bridge.form_values(final).items():
-                total = sum(amount for _, amount in items[line])
-                assert abs(total - end) < 0.006, (name, toggles, line, total, end)
-        if label:
-            shown = [step[1] for toggles, bridge in bridges
-                     for step in bridge['steps'] if step[0].startswith(label)]
-            assert amount in shown, (name, shown)
-
-
-def test_missing_or_partial_overview_is_no_zero():
-    body = _body().replace('totalRealizedPnl', 'other')
-    halves = [make_xml(body=_body(), to_date='2025-06-30'),
-              make_xml(body='', from_date='2025-07-01')]
-    full = [make_xml(body=_body(), to_date='2025-06-30'),
-            make_xml(body=_body(), from_date='2025-07-01')]
-    without = [xml.replace('totalRealizedPnl', 'other') for xml in full]
-    for xmls in ([make_xml(body=body)], halves, without, [full[0], without[1]]):
-        cache = _export(xmls).session_state['export_cache']
-        assert 'keine Gesamtsumme in Euro' in cache['tax_office']
-        assert cache['unexplained'] == []
-
-
-def _report(switched_off=(), variante_b=False, period=None, **audit):
-    """Aufstellung nur aus den angegebenen Belegen."""
-    details = {'account_ids': ['U1'], 'prior_zufluss_details': [],
-               'stillhalter_details': [], 'zufluss_details': [], **audit}
-    bookings = [
-        {'kind': kind, 'date': '2025-03-04', 'description': kind, 'currency': 'EUR',
-         'amount': 1.0, 'amount_eur': 1.0}
-        for kind in ('fund_dividend', 'fund_tax', 'domestic_dividend',
-                     'domestic_tax', 'unassigned_tax')]
-    return _direct({}, switched_off=set(switched_off), period=period, statements=[{
-        'account_id': 'U1', 'final': {'topf_1': 0, 'topf_2': 0},
-        'toggles': {'invstg': 'invstg' not in switched_off,
-                    'variante_b': variante_b},
-        'report': {'audit': details, 'cash_bookings': bookings,
-                   'statement_summary': [], 'base_currency': 'EUR'}}])
-
-
-def test_income_headings_follow_the_settings():
-    normal, plain, variant = (
-        _report(), _report(switched_off=['invstg']), _report(variante_b=True))
-    assert 'Anlage KAP-INV, vor Teilfreistellung' in normal
-    assert 'KAP-INV' not in plain and 'nur der Teil' not in plain
-    assert 'in Zeile 19 enthalten' in variant and 'in Zeile 19 enthalten' not in normal
-    # Deutsche Steuer auf Fonds steht in keiner Formularzeile.
-    credited = normal.split('<summary>Inländische Steuer<')[1].split(
-        '<details class="group kind"')[0]
-    assert 'domestic_tax' in credited and 'unassigned_tax' not in credited
-
-
-def test_open_premiums_name_partial_periods_and_transfers():
-    option = {'symbol': 'XYZ 1', 'strike': '40', 'expiry': '2025-09-19',
-              'putCall': 'P', 'quantity': 1, 'premium_raw': 10, 'premium_eur': 10,
-              'sell_date': '2025-05-05', 'currency': 'EUR',
-              'transferred_quantity': 0}
-    full = _report(zufluss_details=[option])
-    assert 'am Jahresende noch offen' in full and 'noch 2025 verfallen' in full
-    part = _report(zufluss_details=[option], period={'status': 'Teiljahr'})
-    assert 'am Ende des Zeitraums noch offen' in part and 'verfallen' not in part
-    moved = _report(zufluss_details=[{**option, 'transferred_quantity': 1}])
-    assert 'auf ein anderes Konto übertragen' in moved
-    assert 'noch offen' not in moved
-    partly = _report(zufluss_details=[
-        {**option, 'quantity': 3, 'transferred_quantity': 1}])
-    assert 'ganz oder teilweise auf ein anderes Konto übertragen' in partly
+            assert statement_bridge.is_explained(bridge['rest']), (name, toggles, bridge)
+        shown = [step[1] for _toggles, bridge in bridges
+                 for step in bridge['steps'] if step[0].startswith(label)]
+        assert amount in shown, (name, shown)

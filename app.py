@@ -33,11 +33,12 @@ from streamlit import config as _st_config
 
 import extract_ibkr_data
 import calculate_tax_report
+import statement_bridge
 import tax_preview
 import tax_office_report
 import currency_report
 import line_bridge
-import statement_bridge
+import office_bridge
 import ui_model
 from etf_classification import (
     PRODUCT_CLASSIFICATION_EVIDENCE,
@@ -4988,7 +4989,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und als Beleg, welcher Optionsverkauf geschlossen wurde |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>`. Die Gesamtzeile ist der Ausgangspunkt der Überleitung zu Zeile 19 (Export) |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; rechnet IBKR dort in US-Dollar, nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode, auch für andere hochgeladene Konten derselben Basiswährung; bei USD-Basis Ergänzung der USD/EUR-Kurse |
@@ -6314,9 +6315,25 @@ def _html_context(export_context):
     }
 
 
+def _statement_bridges():
+    """(Konto, Überleitung, Zeile 19) je Konto.
+
+    Mit den Schaltern der Gesamtsicht, damit die Konten zusammen deren
+    Zeile 19 ergeben.
+    """
+    bridges = []
+    for report, name in zip(reports, account_names):
+        account_final = ui_model.build_final_values(report, toggles)
+        bridges.append((
+            ', '.join(report['audit']['account_ids']) or name,
+            statement_bridge.build_bridge(report, account_final, toggles),
+            account_final['zeile_19']))
+    return bridges
+
+
 def _build_exports():
-    """XLSX, TXT und HTML genau einmal pro view_key erzeugen (lazy, nur im aktiven
-    Export-Renderer). Nach jeder Fondsbestätigung oder Toggle-Änderung
+    """XLSX, TXT und Überleitung genau einmal pro view_key erzeugen (lazy,
+    nur im aktiven Export-Renderer). Nach jeder Fondsbestätigung oder Toggle-Änderung
     ändert sich der view_key; ein alter Export wird nie ausgeliefert."""
     cache = st.session_state.get('export_cache')
     if cache and cache.get('view_key') == vm['view_key']:
@@ -6370,8 +6387,21 @@ def _build_exports():
         xlsx_error = ("Excel-Export nicht verfügbar: openpyxl installieren "
                       "(pip install openpyxl).")
 
+    bridges = _statement_bridges()
+    remarks = [export_context['zufluss_off_note']] if export_context[
+        'zufluss_off_note'] else []
+    if preview:
+        remarks = [preview['status'], *preview['periods'], *remarks]
     cache = {
         'view_key': vm['view_key'],
+        # None, wenn kein Konto eine Gesamtsumme des Kontoauszugs hat.
+        'statement_bridge': statement_bridge.build_page(
+            bridges, final['zeile_19'], steuerjahr, created_at,
+            [n['title'] for n in prueffall_notices], remarks,
+        ) if any(bridge for _, bridge, _ in bridges) else None,
+        'bridge_rests': [
+            (account, bridge['rest']) for account, bridge, _ in bridges
+            if bridge and not statement_bridge.is_explained(bridge['rest'])],
         'xlsx': xlsx_data,
         'xlsx_error': xlsx_error,
         'txt': _build_text_report(),
@@ -6384,9 +6414,9 @@ def _build_exports():
         'unexplained': [
             (item['account_id'], bridge['rest'])
             for item in html_context['statements']
-            if (bridge := statement_bridge.build_bridge(
+            if (bridge := office_bridge.build_bridge(
                 item['report'], item['final'], item['toggles']))
-            and not statement_bridge.is_explained(bridge)],
+            and not office_bridge.is_explained(bridge)],
         'trade_sums': {
             key: sum(float(r.get('pnl_eur') or 0) for r in rows)
             for key, rows in trades_by_topf.items()
@@ -6407,15 +6437,18 @@ def _open_in_browser_button(label, document):
 
     Streamlit kann nur herunterladen. Der Link zeigt deshalb auf eine
     Kopie im Speicher des Browsers, sie gilt, solange die App offen ist.
+    Der Rahmen erbt das CSS der App nicht, deshalb kommen die Farben hier
+    direkt aus der Palette.
     """
-    # <\/ hält ein </script> im Bericht davon ab, dieses Skript zu beenden.
+    palette = DESIGN_PALETTES[_design_shown]
+    # <\/ hält ein </script> in der Seite davon ab, dieses Skript zu beenden.
     content = json.dumps(document).replace('</', '<\\/')
     components.html(
         '<style>body{margin:0}a{display:block;box-sizing:border-box;'
-        'padding:11px;border:1px solid #5b84cf;border-radius:8px;'
-        'text-align:center;text-decoration:none;color:#5f8fe8;'
+        f'padding:11px;border:1px solid {palette["accent"]};border-radius:8px;'
+        f'text-align:center;text-decoration:none;color:{palette["accent"]};'
         'font:14px/20px "Source Sans Pro",system-ui,sans-serif}'
-        'a:hover{background:#5b84cf22}</style>'
+        f'a:hover{{background:{palette["accent-dim"]}}}</style>'
         f'<a id="open" target="_blank">{html.escape(label)}</a><script>'
         'document.getElementById("open").href=URL.createObjectURL('
         f'new Blob([{content}],{{type:"text/html;charset=utf-8"}}))</script>',
@@ -6505,6 +6538,45 @@ def render_export():
     )
     with st.expander("Report als Text anzeigen (zum Kopieren)"):
         st.code(exports['txt'], language=None)
+
+    section_title("Überleitung vom Kontoauszug")
+    if exports['statement_bridge']:
+        _open_in_browser_button(
+            ('Vorläufige Überleitung im Browser öffnen' if provisional
+             else 'Überleitung im Browser öffnen'), exports['statement_bridge'])
+        st.download_button(
+            label=('Vorläufige Überleitung als HTML herunterladen' if provisional
+                   else 'Überleitung als HTML herunterladen'),
+            data=exports['statement_bridge'],
+            file_name=filename + '_ueberleitung.html',
+            mime="text/html",
+            use_container_width=True,
+        )
+        st.caption(
+            "Vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten "
+            "zu Zeile 19, zum Lesen und Drucken."
+        )
+        if final['form_until_2024']:
+            st.info(
+                f"Nicht für das Formular {steuerjahr}: Diese Seite endet bei der "
+                "Zeile 19 nach heutigem Formular, also nach Abzug der Verluste "
+                "aus Termingeschäften. Zum Einreichen die Aufstellung für das "
+                "Finanzamt nehmen."
+            )
+    elif d.get('base_currency') != 'EUR':
+        st.caption("Die Überleitung gibt es nur für Konten mit Basiswährung EUR.")
+    else:
+        st.caption(
+            "Für die Überleitung fehlt im Export die Gesamtsumme des "
+            "Kontoauszugs. Sie ist enthalten, wenn in der Flex Query alle "
+            "Sektionen und Felder ausgewählt sind, und wird in jedem Export des "
+            "Steuerjahres gebraucht."
+        )
+    for account, rest in exports['bridge_rests']:
+        st.warning(
+            f"Konto {account}: {fmt_de(rest)} EUR Unterschied zum Kontoauszug "
+            "gehören zu keinem Posten der Überleitung. Die Seite nennt sie "
+            "„Übrige Unterschiede“. Bitte vor der Abgabe klären.")
 
     section_title("Aufstellung für das Finanzamt")
     _open_in_browser_button(

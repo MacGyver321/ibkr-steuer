@@ -118,4 +118,5 @@
 <FIFOPerformanceSummaryUnderlying assetCategory="CASH" symbol="USD" conid="9" isin="" realizedSTProfit="0" realizedLTProfit="0" realizedSTLoss="-38.75" realizedLTLoss="0" totalRealizedPnl="-38.75"/>
 <FIFOPerformanceSummaryUnderlying assetCategory="" symbol="" description="Total (All Assets)" totalRealizedPnl="2127.2"/>
 </FIFOPerformanceSummaryInBase>
+  <CorporateActions/>
 </FlexStatement></FlexStatements></FlexQueryResponse>

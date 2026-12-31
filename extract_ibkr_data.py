@@ -699,6 +699,10 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
                 len(rows_of(e['stmt'], 'FIFOPerformanceSummaryInBase'))
                 and all(row.get('totalRealizedPnl') for row in rows_of(
                     e['stmt'], 'FIFOPerformanceSummaryInBase'))
+                for e in current) else 'missing',
+            'statement_total': 'present' if all(
+                any(not row.get('assetCategory') and row.get('totalRealizedPnl')
+                    for row in rows_of(e['stmt'], 'FIFOPerformanceSummaryInBase'))
                 for e in current) else 'missing'}],
         **_fx_references(current, base),
     }

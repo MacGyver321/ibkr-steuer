@@ -145,7 +145,7 @@ def build_currency_report(context):
         'ist der frühere Wert derselben Beträge, als sie zuflossen oder als das '
         'Minus entstand. Der Unterschied ist das Ergebnis. Die Summe steht im '
         'Kontoauszug unter „Devisen“ in der '
-        f'„{office.statement_bridge.PERFORMANCE}“.</p>')
+        f'„{office.office_bridge.PERFORMANCE}“.</p>')
     text += (
         '<p>Ergebnisse aus der Rückführung zeitweise negativer Salden sind '
         'enthalten.</p>' if includes_debt else

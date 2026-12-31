@@ -12,7 +12,7 @@ from html import unescape
 
 import assignment_history
 import html_report as base
-import statement_bridge
+import office_bridge
 from calculate_tax_report import derivative_kind, safe_float
 from html_report import _amount, _date, _number, _plain, _rate, _text, fmt_de
 
@@ -817,7 +817,7 @@ def _bridge(context):
         ' abzüglich Zeile 24' if old and old['zeile_24'] > 0.005 else '')
     parts, ends, has_bridge = [], [], False
     for item in statements:
-        bridge = statement_bridge.build_bridge(
+        bridge = office_bridge.build_bridge(
             item['report'], item['final'], item['toggles'])
         ends.append((item['account_id'], round(
             item['final']['topf_1'] + item['final']['topf_2'], 2)))
@@ -830,14 +830,14 @@ def _bridge(context):
         has_bridge = True
         steps = list(bridge['steps'])
         if bridge['rest']:
-            steps.append(('Rundung' if statement_bridge.is_explained(bridge)
+            steps.append(('Rundung' if office_bridge.is_explained(bridge)
                           else 'Übrige Unterschiede', bridge['rest'], ''))
         parts.append(
             title + '<table class="bridge">'
             + _head(BRIDGE_COLUMNS)
             + '<tbody><tr class="total"><td>Realisierter Gewinn oder Verlust, '
               f"Gesamt (Alle Vermögenswerte)</td>{_amount(bridge['start'])}"
-              f'<td class="source">{statement_bridge.PERFORMANCE}</td></tr>'
+              f'<td class="source">{office_bridge.PERFORMANCE}</td></tr>'
             + ''.join(f'<tr><td>{_text(label)}</td>{_amount(amount)}'
                       f'<td class="source">{_text(source)}</td></tr>'
                       for label, amount, source in steps)

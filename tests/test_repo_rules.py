@@ -9,7 +9,7 @@ EM_DASH = '\u2014'
 # Diese Module liefern Texte für Oberfläche und Exporte.
 UI_MODULES = ('app.py', 'ui_model.py', 'tax_preview.py', 'html_report.py',
               'tax_office_report.py', 'statement_bridge.py',
-              'assignment_history.py',
+              'office_bridge.py', 'assignment_history.py',
               'currency_report.py', 'line_bridge.py')
 # Hier erreichen nur die Texte von Ausnahmen die Oberfläche; Konsolenausgaben
 # unterdrückt die App.
