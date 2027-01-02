@@ -2058,13 +2058,35 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
     }
 
 
+@contextlib.contextmanager
+def _cleared_afterwards(placeholder):
+    """Leert den Platz auch bei einem Fehler, bevor dessen Meldung erscheint."""
+    try:
+        yield
+    finally:
+        placeholder.empty()
+
+
 _snapshot = st.session_state.get('snapshot')
 _cache_hit = ui_model.snapshot_is_current(_snapshot, _requested_key)
 if not _cache_hit:
     _generation = st.session_state.get('compute_generation', 0) + 1
     st.session_state['compute_generation'] = _generation
+    # Online rechnet der Browser selbst und zeigt währenddessen nichts Neues an.
+    # Der Hinweis muss deshalb vorher stehen; die Pause lässt ihn erscheinen.
+    _in_browser = sys.platform == 'emscripten'
+    if _in_browser:
+        _wait_note = st.empty()
+        _wait_text = ("Berechne Steuerbericht … Große Dateien brauchen "
+                      "bis zu einer Minute.")
+        _wait_note.info(_wait_text)
+        time.sleep(0.3)
+        # Ein Klick während der Pause greift beim nächsten Aufruf von Streamlit,
+        # also hier und nicht erst nach der langen Berechnung.
+        _wait_note.info(_wait_text)
     try:
-        with st.spinner("Berechne Steuerbericht…"):
+        with (_cleared_afterwards(_wait_note) if _in_browser
+              else st.spinner("Berechne Steuerbericht…")):
             _computed = _run_compute(
                 _dataset, _csv_entry, _dom, _requested_key, _generation,
             )

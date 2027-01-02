@@ -17,13 +17,16 @@ import ast
 import os
 import re
 import sys
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import extract_ibkr_data  # noqa: E402
 import ui_model  # noqa: E402
 
 from streamlit import config as st_config  # noqa: E402
+from streamlit.delta_generator import DeltaGenerator  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 APP_PATH = os.path.join(
@@ -467,6 +470,42 @@ def test_dataset_switch_resets_domain_state_and_nav():
     domain_b = at.session_state['domain'][dataset_b['dataset_id']]
     assert domain_b['etf_overrides'] == {}, \
         "Domain-State darf nicht auf den neuen Datensatz durchsickern"
+
+
+def test_browser_version_announces_computation_before_it_starts():
+    """Im Browser blockiert die Berechnung die Anzeige: Der Hinweis muss vorher stehen."""
+    extract = extract_ibkr_data.extract
+    show = DeltaGenerator.info
+    sleep = time.sleep
+    for xml, succeeds in ((make_xml(), True), ("<FlexQueryResponse><Flex", False)):
+        steps = []
+
+        def record_info(self, text, **options):
+            steps.append(text)
+            return show(self, text, **options)
+
+        def record_sleep(seconds):
+            if seconds == 0.3:
+                steps.append('Pause')
+            sleep(seconds)
+
+        def record_extract(*args, **options):
+            steps.append('Berechnung')
+            return extract(*args, **options)
+
+        with patch.object(sys, 'platform', 'emscripten'), \
+                patch.object(DeltaGenerator, 'info', record_info), \
+                patch.object(time, 'sleep', record_sleep), \
+                patch.object(extract_ibkr_data, 'extract', record_extract):
+            at = run_app(make_dataset([("a.xml", xml)]))
+        assert_no_exception(at, "Hinweis im Browser")
+        hint = steps[0]
+        assert hint.startswith("Berechne Steuerbericht"), steps
+        assert steps[:3] == [hint, 'Pause', hint], steps
+        assert steps[3:4] == ['Berechnung'] or not succeeds, steps
+        assert ('snapshot' in at.session_state) is succeeds
+        assert not [info for info in at.info if 'Große Dateien' in info.value], \
+            "Nach der Berechnung muss der Hinweis weg sein"
 
 
 def test_failed_compute_commits_no_snapshot():
