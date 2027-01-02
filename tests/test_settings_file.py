@@ -1,4 +1,4 @@
-"""Eigene Voreinstellungen der Schalter aus einstellungen.ini."""
+"""Einstellungen aus einer beim Start genannten einstellungen.ini."""
 import os
 import sys
 import tempfile
@@ -25,7 +25,7 @@ def _write(folder, text):
 
 def _load(text):
     with tempfile.TemporaryDirectory() as folder:
-        return ui_model.load_toggle_settings(_write(folder, text))
+        return ui_model.load_settings(_write(folder, text))['toggles']
 
 
 def _error(text):
@@ -36,10 +36,25 @@ def _error(text):
     raise AssertionError('SettingsError erwartet')
 
 
-def test_missing_or_empty_file_changes_nothing():
-    assert ui_model.load_toggle_settings('/gibt/es/nicht.ini') == {}
-    assert _load('') == {}
-    assert _load('[Schalter]\n') == {}
+def started_with(path):
+    """Wie ``streamlit run app.py PFAD``."""
+    return patch.object(sys, 'argv', ['app.py', path])
+
+
+def test_empty_file_means_defaults_but_a_missing_one_is_an_error():
+    assert _load('') == _load('[Einstellungen]\n') == ui_model.default_toggles()
+    try:
+        ui_model.load_settings('/gibt/es/nicht.ini')
+    except ui_model.SettingsError as exc:
+        assert '/gibt/es/nicht.ini' in str(exc)
+    else:
+        raise AssertionError('SettingsError erwartet')
+
+
+def test_former_section_name_still_works():
+    assert _load('[Schalter]\ntageskurs_methode = nein\n') == _load(
+        '[Einstellungen]\ntageskurs_methode = nein\n')
+    assert 'frühere' in _error('[Schalter]\n[Einstellungen]\n')
 
 
 def test_every_toggle_can_be_preset():
@@ -59,15 +74,15 @@ def test_mistakes_are_named_instead_of_ignored():
 
 
 def test_example_file_matches_the_defaults():
-    example = ui_model.load_toggle_settings(
+    example = ui_model.load_settings(
         os.path.join(ROOT, 'einstellungen.beispiel.ini'))
-    assert example == ui_model.default_toggles()
+    assert example == ui_model.default_settings()
 
 
 def test_app_starts_with_the_presets():
     with tempfile.TemporaryDirectory() as folder:
         path = _write(folder, '[Schalter]\ntageskurs_methode = nein\n')
-        with patch.object(ui_model, 'SETTINGS_FILE', path):
+        with started_with(path):
             at = run_app(make_dataset([('a.xml', make_xml())]))
             assert not at.exception
             domain, = at.session_state['domain'].values()
@@ -79,7 +94,7 @@ def test_app_starts_with_the_presets():
 def test_app_stops_with_a_message_on_a_broken_file():
     with tempfile.TemporaryDirectory() as folder:
         path = _write(folder, '[Schalter]\nfx_saldo = nein\n')
-        with patch.object(ui_model, 'SETTINGS_FILE', path):
+        with started_with(path):
             at = run_app(make_dataset([('a.xml', make_xml())]))
             assert not at.exception
             assert 'fx_saldo' in all_markdown(at)
@@ -89,7 +104,7 @@ def test_app_stops_with_a_message_on_a_broken_file():
 def test_unreadable_file_is_not_treated_as_missing():
     with tempfile.TemporaryDirectory() as folder:
         try:
-            ui_model.load_toggle_settings(folder)  # Ordner statt Datei
+            ui_model.load_settings(folder)  # Ordner statt Datei
         except ui_model.SettingsError as exc:
             assert 'gelesen' in str(exc)
         else:
@@ -101,7 +116,7 @@ def test_default_section_is_rejected():
 
 
 def test_messages_are_german():
-    assert '[Schalter]' in _error('fx_saldo_korrektur = nein\n')
+    assert '[Einstellungen]' in _error('fx_saldo_korrektur = nein\n')
     assert 'doppelt' in _error('[Schalter]\ninvstg_klassifizierung = ja\n'
                                'invstg_klassifizierung = nein\n')
 
@@ -111,7 +126,7 @@ UNKNOWN = 'XS0000000009'  # nicht im Katalog, Prüfziffer gültig
 
 def _products(text):
     with tempfile.TemporaryDirectory() as folder:
-        return ui_model.load_product_settings(_write(folder, text))
+        return ui_model.load_settings(_write(folder, text))['products']
 
 
 def _product_error(text):
@@ -123,9 +138,7 @@ def _product_error(text):
 
 
 def test_products_can_be_assigned():
-    assert ui_model.load_product_settings('/gibt/es/nicht.ini') == {}
     assert _products('[Schalter]\ntageskurs_methode = ja\n') == {}
-    assert _load(f'[Wertpapiere]\n{UNKNOWN} = Aktienfonds\n') == {}
     for name in ui_model.PRODUCT_KINDS:
         assert _products(f'[Wertpapiere]\n{UNKNOWN.lower()} = {name.upper()}\n'
                          ) == {UNKNOWN: name}
@@ -151,9 +164,9 @@ def test_assignments_follow_the_limits_of_the_app():
 
 
 def test_suggested_lines_can_be_read_back():
-    lines = ui_model.product_setting_lines({
+    lines = ui_model.product_setting_lines(ui_model.domain_products({
         'etf_overrides': {UNKNOWN: 0.3, 'XS0000000017': 0.0},
-        'no_invstg_overrides': [UNKNOWN], 'anlage_so_overrides': []})
+        'no_invstg_overrides': [UNKNOWN], 'anlage_so_overrides': []}))
     assert _products('[Wertpapiere]\n' + '\n'.join(lines)) == {
         UNKNOWN: 'kein Investmentfonds', 'XS0000000017': 'Sonstiger Fonds'}
 
@@ -189,7 +202,7 @@ def test_assignment_from_the_file_reaches_the_form():
                                    ('kein Investmentfonds', 0, 100)):
         entry = f'[Wertpapiere]\n{UNKNOWN} = {kind}\n' if kind else ''
         with tempfile.TemporaryDirectory() as folder:
-            with patch.object(ui_model, 'SETTINGS_FILE', _write(folder, entry)):
+            with started_with(_write(folder, entry)):
                 for page in ('prueffaelle', 'kap_inv'):
                     at = run_app(make_dataset([('a.xml', _fund_xml())]), nav=page)
                     assert not at.exception, at.exception
@@ -210,7 +223,7 @@ def test_a_share_is_never_reassigned():
     for kind in ('Aktienfonds', 'kein Investmentfonds', 'Anlage SO'):
         with tempfile.TemporaryDirectory() as folder:
             path = _write(folder, f'[Wertpapiere]\n{UNKNOWN} = {kind}\n')
-            with patch.object(ui_model, 'SETTINGS_FILE', path):
+            with started_with(path):
                 at = run_app(make_dataset([('a.xml', _fund_xml('COMMON'))]))
                 assert not at.exception, at.exception
                 report = at.session_state['snapshot']['payload']['merged']
@@ -224,7 +237,7 @@ def test_deselecting_an_assignment_from_the_file_lasts():
     for kind in ('kein Investmentfonds', 'Anlage SO'):
         with tempfile.TemporaryDirectory() as folder:
             path = _write(folder, f'[Wertpapiere]\n{UNKNOWN} = {kind}\n')
-            with patch.object(ui_model, 'SETTINGS_FILE', path):
+            with started_with(path):
                 at = run_app(make_dataset([('a.xml', _fund_xml())]),
                              nav='prueffaelle')
                 picker, = [m for m in at.multiselect if m.value]

@@ -22,6 +22,7 @@ import html
 import io
 import json
 import os
+import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -39,6 +40,7 @@ import tax_office_report
 import currency_report
 import line_bridge
 import office_bridge
+import settings_store
 import ui_model
 from etf_classification import (
     PRODUCT_CLASSIFICATION_EVIDENCE,
@@ -314,6 +316,8 @@ st.markdown("<style>" + _design_vars_css(_design_shown)
     .stApp { background: var(--bg); color: var(--ink-2); }
     .block-container { padding: 1.4rem 2rem 3.5rem 2rem; max-width: 1080px; }
     #MainMenu, footer { visibility: hidden; }
+    /* Nur die Verbindung zum Browserspeicher, ohne sichtbaren Inhalt. */
+    .st-key-browser_store { position: absolute; height: 0; overflow: hidden; }
     /* The Streamlit header owns the control that reopens a collapsed sidebar. */
     [data-testid="stHeader"] { background: transparent; }
     [data-testid="stAppDeployButton"] { display: none; }
@@ -1611,14 +1615,30 @@ def _render_uploaders(scope):
 
 # ── Domain-State (fachliche Eingaben, per dataset_id genamespaced) ───────────
 
-def _domain(dataset_id, toggle_settings):
+def _domain(dataset_id, state):
+    """Eingaben zu diesem Datensatz; neu aufgebaut, sobald andere
+    Einstellungen gelten als beim letzten Mal."""
     domains = st.session_state.setdefault('domain', {})
-    return domains.setdefault(dataset_id, {
-        'toggles': {**ui_model.default_toggles(), **toggle_settings},
-        'etf_overrides': {},
-        'anlage_so_overrides': [],
-        'no_invstg_overrides': [],
-    })
+    last = st.session_state.get('settings_dataset')
+    previous = domains.get(last, {})
+    if ('products_ignored' in previous
+            and previous['settings_epoch'] == state['epoch']):
+        # Vor der Berechnung: Bricht sie ab oder kommt eine Datei dazu, wäre
+        # die letzte Änderung sonst ohne Hinweis weg.
+        settings_store.update(state, previous)
+    if dataset_id in domains and last not in (None, dataset_id):
+        # Zurück zu einem früheren Datensatz: Inzwischen kann sich etwas
+        # geändert haben, sein alter Stand darf das nicht überschreiben.
+        state['epoch'] += 1
+    st.session_state['settings_dataset'] = dataset_id
+    domain = domains.setdefault(dataset_id, {})
+    if domain.get('settings_epoch') != state['epoch']:
+        domain.update(
+            settings_epoch=state['epoch'],
+            toggles=dict(state['settings']['toggles']),
+            etf_overrides={}, anlage_so_overrides=[], no_invstg_overrides=[])
+        domain.pop('products_ignored', None)
+    return domain
 
 
 def _bind_toggle(dom, toggle_key, widget_key, label, help_text=None,
@@ -1639,12 +1659,119 @@ def _bind_toggle(dom, toggle_key, widget_key, label, help_text=None,
         st.caption(f"**Auswirkung:** {impact_text}")
 
 
+# ── Einstellungen ────────────────────────────────────────────────────────────
+
+if 'settings_state' not in st.session_state:
+    try:
+        st.session_state['settings_state'] = settings_store.new_state(
+            settings_store.file_from_arguments(sys.argv))
+    except ui_model.SettingsError as exc:
+        st.markdown(notice_html({
+            'class': 'fehler', 'severity': 'kritisch',
+            'title': 'Einstellungen sind fehlerhaft', 'body': str(exc),
+            'target': None,
+        }), unsafe_allow_html=True)
+        _stop()
+_settings = st.session_state['settings_state']
+# Fester Platz, damit die Verbindung zum Browser beim Seitenwechsel bestehen bleibt.
+_store_slot = st.container(key='browser_store')
+
+
+def _sync_browser_store():
+    """Gemerktes einmal lesen, danach Änderungen an den Browser geben."""
+    if _settings['path']:
+        return
+    with _store_slot:
+        answer = settings_store.sync(_settings['session'], _settings['order'])
+    if settings_store.receive(_settings, answer):
+        st.rerun()
+
+
+def _load_settings_file(widget_key):
+    upload = st.session_state.get(widget_key)
+    if upload is not None:
+        settings_store.load_file(_settings, bytes(upload.getvalue()))
+        # Neuer Key leert das Feld; dieselbe Datei lässt sich so erneut laden.
+        st.session_state['settings_uploads'] = (
+            st.session_state.get('settings_uploads', 0) + 1)
+
+
+def _render_settings_source():
+    """Steht über den Berechnungsoptionen: Quelle und Abweichungen."""
+    source = settings_store.source_name(_settings)
+    differences = ui_model.settings_differences(_settings['settings'])
+    st.caption(
+        (f"Einstellungen aus: **{source}**" if source
+         else "Einstellungen gelten nur, bis die Seite geschlossen wird")
+        + "  \n" + (f"Anders als Standard: {', '.join(differences)}"
+                    if differences else "Alles auf Standard"))
+    unsaved = settings_store.unsaved_lines(_settings)
+    if unsaved:
+        st.warning(f"Anders als in {source}:")
+        st.code("\n".join(unsaved), language=None)
+    unsavable = ui_model.unsavable_products(_dom)
+    if unsavable:
+        st.caption("Gilt nur, bis die Seite geschlossen wird, weil die ISIN "
+                   f"ungültig ist: {', '.join(unsavable)}")
+
+
+def _render_settings_storage():
+    """Merken im Browser, Herunterladen und Laden."""
+    if _settings['error']:
+        st.error(_settings['error'])
+    if not _settings['path']:
+        remember_key = f"_ui_remember_{_settings['epoch']}_{_settings['remember']}"
+        st.checkbox(
+            "In diesem Browser merken",
+            value=_settings['remember'], key=remember_key,
+            disabled=_settings['blocked'] or not _settings['answered'],
+            on_change=settings_store.switch_remember,
+            args=(_settings, not _settings['remember']),
+            help="Merkt sich die Einstellungen zur Berechnung und die "
+                 "zugeordneten Wertpapiere (ISIN) für den nächsten Besuch. "
+                 "Kontodaten und Beträge werden nie gespeichert.",
+        )
+        if _settings['blocked']:
+            st.caption("Dieser Browser erlaubt das Speichern hier nicht.")
+        elif _settings['stored'] is not None and not _settings['remember']:
+            st.caption(
+                "Gemerktes löschen?" if _settings['ask'] else
+                "Im Browser liegt noch Gemerktes. Es wird nicht benutzt und "
+                "gilt erst wieder nach dem Einschalten.")
+            keep_col, forget_col = st.columns(2)
+            if _settings['ask']:
+                keep_col.button("Behalten", key="_ui_store_keep",
+                                on_click=settings_store.keep, args=(_settings,),
+                                use_container_width=True)
+            forget_col.button("Löschen", key="_ui_store_forget",
+                              on_click=settings_store.forget, args=(_settings,),
+                              use_container_width=True)
+    st.download_button(
+        "einstellungen.ini herunterladen",
+        data=ui_model.settings_text(_settings['settings']),
+        file_name=settings_store.FILE_NAME, mime="text/plain",
+        key="_ui_settings_download", use_container_width=True,
+    )
+    if not _settings['path']:
+        with st.expander("einstellungen.ini laden", expanded=False):
+            upload_key = f"_ui_settings_upload_{st.session_state.get('settings_uploads', 0)}"
+            st.file_uploader(
+                "Ersetzt die jetzigen Einstellungen", type="ini",
+                key=upload_key, on_change=_load_settings_file, args=(upload_key,))
+
+
 # ── Start-Zustand ────────────────────────────────────────────────────────────
 
 _dataset = st.session_state.get('dataset') or {}
 _dataset_files = _dataset.get('files') or []
 
 if not _dataset_files:
+    _sync_browser_store()
+    if not _settings['path'] and os.path.isfile(ui_model.SETTINGS_FILE):
+        st.warning(
+            "Im Ordner der App liegt eine einstellungen.ini, sie wird aber "
+            "nicht benutzt. Damit sie gilt, die App so starten: "
+            "`streamlit run app.py einstellungen.ini`")
     intro_col, upload_col = st.columns([0.94, 1.06], gap="large")
     with intro_col:
         st.markdown(
@@ -1717,7 +1844,9 @@ if not _dataset_files:
             st.info(
                 "Testfassung von MacGyver321, nicht das Original. Neu sind die "
                 "Aufstellung für das Finanzamt, die Seite der Währungsbewegungen und "
-                "die Zusammensetzung je Formularzeile unter Export. Zum Ausprobieren "
+                "die Zusammensetzung je Formularzeile unter Export sowie die Gruppe "
+                "Einstellungen in der Seitenleiste: im Browser merken, herunterladen "
+                "und laden. Zum Ausprobieren "
                 "gibt es Beispieldateien mit erfundenen Daten: [2025]"
                 "(https://github.com/MacGyver321/ibkr-steuer/blob/testfassung/"
                 "beispiel/muster_2025.xml) und [2024 mit dem damaligen Formular]"
@@ -1740,17 +1869,11 @@ if not _dataset_files:
     _stop()
 
 _dataset_id = _dataset.get('dataset_id', '')
-try:
-    _toggle_settings = ui_model.load_toggle_settings(ui_model.SETTINGS_FILE)
-    _product_settings = ui_model.load_product_settings(ui_model.SETTINGS_FILE)
-except ui_model.SettingsError as exc:
-    st.markdown(notice_html({
-        'class': 'fehler', 'severity': 'kritisch',
-        'title': 'einstellungen.ini ist fehlerhaft', 'body': str(exc),
-        'target': None,
-    }), unsafe_allow_html=True)
-    _stop()
-_dom = _domain(_dataset_id, _toggle_settings)
+_dom = _domain(_dataset_id, _settings)
+# Nach einem Austausch der Einstellungen neue Eingabefelder: Ein Feld mit
+# altem Key behielte seinen alten Wert.
+_settings_key = _dataset_id[:12] + (
+    f"_{_settings['epoch']}" if _settings['epoch'] else "")
 
 # ── Sidebar-Skelett ──────────────────────────────────────────────────────────
 # Reihenfolge: Marke, Datengrundlage, Navigation, Berechnungsoptionen.
@@ -1777,6 +1900,9 @@ with st.sidebar:
     st.markdown('<div class="eyebrow" style="margin-top:1.1rem;">Berechnung</div>',
                 unsafe_allow_html=True)
     _toggle_slot = st.container()
+    st.markdown('<div class="eyebrow" style="margin-top:1.1rem;">Einstellungen</div>',
+                unsafe_allow_html=True)
+    _storage_slot = st.container()
     st.markdown(_legal_links_html("legal-links-sidebar"), unsafe_allow_html=True)
 
 # ── Compute-Snapshot ─────────────────────────────────────────────────────────
@@ -1973,16 +2099,19 @@ if not _cache_hit:
 _payload = _snapshot['payload']
 d = _payload['merged']
 # Erst der Report sagt, welche ISINs Fonds oder ETPs sind. Die Zuordnungen aus
-# der Datei gelten deshalb einmalig nach der ersten Berechnung.
+# den Einstellungen gelten deshalb einmalig nach der ersten Berechnung.
 if 'products_ignored' not in _dom:
-    _applied = ui_model.product_overrides(_product_settings, d)
+    _applied = ui_model.product_overrides(_settings['settings']['products'], d)
     _matched = set().union(*_applied.values())
     _dom['products_ignored'] = sorted(
-        isin for isin in _product_settings if isin not in _matched
+        isin for isin in _settings['settings']['products'] if isin not in _matched
         and any(isin.encode() in f['data'] for f in _dataset['files']))
+    _dom['products_applied'] = sorted(_matched)
     _dom.update(_applied)
     if _applied['no_invstg_overrides'] or _applied['anlage_so_overrides']:
         st.rerun()
+settings_store.update(_settings, _dom)
+_sync_browser_store()
 reports = _payload['reports']
 if _dom['etf_overrides']:
     reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
@@ -2243,21 +2372,24 @@ with _nav_slot:
                 args=(_page_id,),
             )
 
+with _storage_slot:
+    _render_settings_storage()
+
 with _toggle_slot:
+    _render_settings_source()
     if _dom['products_ignored']:
         st.warning(
-            "Ohne Wirkung in einstellungen.ini: "
+            "Zugeordnet, aber hier ohne Wirkung: "
             f"{', '.join(_dom['products_ignored'])}. Der Katalog ordnet das "
             "Produkt schon belegt zu, oder der Export führt es nicht als ETF.")
     _avail = vm['toggle_availability']
     st.caption(
-        "Diese Schalter ändern die Berechnung. Die konkrete Wirkung steht "
-        "jeweils direkt darunter."
-        + (" Voreinstellungen aus einstellungen.ini." if _toggle_settings else "")
+        "Diese Einstellungen ändern die Berechnung. Die konkrete Wirkung "
+        "steht jeweils direkt darunter."
     )
     if _avail.get('zufluss'):
         _bind_toggle(
-            _dom, 'zufluss', f"_ui_tg_zufluss_{_dataset_id[:12]}",
+            _dom, 'zufluss', f"_ui_tg_zufluss_{_settings_key}",
             "Zuflussprinzip (BMF Rn. 25, 33)",
             "Ordnet Prämien aus Optionsverkäufen früherer Jahre dem "
             "Verkaufsjahr zu (BMF Rn. 25, 33): Bei einer Andienung im "
@@ -2278,7 +2410,7 @@ with _toggle_slot:
         )
     if _avail.get('invstg'):
         _bind_toggle(
-            _dom, 'invstg', f"_ui_tg_invstg_{_dataset_id[:12]}",
+            _dom, 'invstg', f"_ui_tg_invstg_{_settings_key}",
             "InvStG-Klassifizierung (KAP-INV)",
             "ETFs als Investmentfonds nach InvStG: separate Meldung auf "
             "Anlage KAP-INV mit Teilfreistellung je Fondsart. Deaktivieren "
@@ -2294,7 +2426,7 @@ with _toggle_slot:
     if _avail.get('tageskurs'):
         _fx_corr_total = d.get('fx_correction_total', 0)
         _bind_toggle(
-            _dom, 'tageskurs', f"_ui_tg_tageskurs_{_dataset_id[:12]}",
+            _dom, 'tageskurs', f"_ui_tg_tageskurs_{_settings_key}",
             "Tageskurs-Methode "
             f"({'+' if _fx_corr_total >= 0 else ''}{fmt_de(_fx_corr_total)} EUR)",
             "Rechnet Erlöse und Anschaffungskosten jeweils zum FX-Kurs ihres "
@@ -2309,7 +2441,7 @@ with _toggle_slot:
         )
     if _avail.get('fx_margin'):
         _bind_toggle(
-            _dom, 'fx_margin', f"_ui_tg_fx_margin_{_dataset_id[:12]}",
+            _dom, 'fx_margin', f"_ui_tg_fx_margin_{_settings_key}",
             "FX-Saldo-Korrektur",
             "Negative Fremdwährungssalden werden als Margin-Schuld behandelt: "
             "die Tilgung einer Schuld veräußert kein Fremdwährungsguthaben "
@@ -2331,7 +2463,7 @@ with _toggle_slot:
             "Prüffälle."
         )
         _bind_toggle(
-            _dom, 'dba_beta', f"_ui_tg_dba_beta_{_dataset_id[:12]}",
+            _dom, 'dba_beta', f"_ui_tg_dba_beta_{_settings_key}",
             "Beta aktivieren",
             "Ändert die Berechnung und löst einen Neulauf aus. Werte vor "
             "Übernahme in die Steuererklärung manuell prüfen.",
@@ -3388,7 +3520,7 @@ def _render_kap_variante_b():
         'target': None,
     }, show_target=False), unsafe_allow_html=True)
     _bind_toggle(
-        _dom, 'variante_b', f"_ui_tg_variante_b_{_dataset_id[:12]}",
+        _dom, 'variante_b', f"_ui_tg_variante_b_{_settings_key}",
         "Variante B: DE-KESt nach Zeile 19/41 verschieben",
         "Nur aktivieren, falls das Steuerprogramm Zeile 7/37/38 mangels "
         "Steuerbescheinigung nicht freischaltet.",
@@ -3447,7 +3579,7 @@ _ETF_CLS_OPTIONS = {
 
 def _render_product_settings_hint():
     """Zuordnungen der Sitzung als Zeilen für einstellungen.ini."""
-    lines = ui_model.product_setting_lines(_dom)
+    lines = ui_model.product_setting_lines(ui_model.domain_products(_dom))
     if lines:
         st.caption(
             "Dauerhaft merken (lokale App): Diese Zeilen in "
@@ -3498,8 +3630,8 @@ def _render_etf_confirmation_widgets():
         if info.get('review_reason'):
             st.caption(f"Prüfgrund: {info['review_reason']}")
 
-        sel_key = f"_ui_etf_cls_{_dataset_id[:12]}_{isin}"
-        conf_key = f"_ui_etf_conf_{_dataset_id[:12]}_{isin}"
+        sel_key = f"_ui_etf_cls_{_settings_key}_{isin}"
+        conf_key = f"_ui_etf_conf_{_settings_key}_{isin}"
         stored_tfs = _dom['etf_overrides'].get(isin)
         default_label = tfs_to_label.get(stored_tfs, option_labels[0])
 
@@ -3972,7 +4104,7 @@ def _render_no_invstg_override_picker():
         "unten). Die Auswahl ändert die Berechnung und löst einen Neulauf "
         "aus."
     )
-    nv_key = f"_ui_nv_overrides_{_dataset_id[:12]}"
+    nv_key = f"_ui_nv_overrides_{_settings_key}"
 
     def _sync_nv():
         _dom['no_invstg_overrides'] = list(st.session_state[nv_key])
@@ -4027,7 +4159,7 @@ def _render_so_override_picker():
         "gehören nicht hierher, sondern zu Kein Investmentfonds (oben). "
         "Die Auswahl ändert die Berechnung und löst einen Neulauf aus."
     )
-    so_key = f"_ui_so_overrides_{_dataset_id[:12]}"
+    so_key = f"_ui_so_overrides_{_settings_key}"
 
     def _sync_so():
         _dom['anlage_so_overrides'] = list(st.session_state[so_key])

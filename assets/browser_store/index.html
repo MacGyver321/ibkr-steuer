@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="utf-8"><title>Einstellungen im Browser</title></head>
+<body>
+<script>
+// Verbindet die App mit dem Speicher des Browsers (localStorage). Die App
+// schickt einen Auftrag {id, text}; text = null löscht. Zurück geht nur der
+// Stand beim Öffnen und ein Fehler, damit Speichern keinen Neulauf auslöst.
+// Startet die App neu, bleibt diese Seite stehen, aber die Aufträge zählen
+// wieder ab 1. An der neuen session erkennt sie das und liest noch einmal.
+"use strict";
+const KEY = "ibkr-steuer:einstellungen:v1";
+let session = null, lastOrder = null, answered = false;
+
+const send = (type, data) => window.parent.postMessage(
+  { isStreamlitMessage: true, type, ...data }, "*");
+
+function answer(value) {
+  answered = true;
+  send("streamlit:setComponentValue", { value: { ...value, session }, dataType: "json" });
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent || !event.data || event.data.type !== "streamlit:render") return;
+  const order = event.data.args.order;
+  if (event.data.args.session !== session) {
+    session = event.data.args.session;
+    lastOrder = null;
+    answered = false;
+  }
+  try {
+    if (order && order.id !== lastOrder) {
+      lastOrder = order.id;
+      if (order.text === null) window.localStorage.removeItem(KEY);
+      else window.localStorage.setItem(KEY, order.text);
+    }
+    if (!answered) answer({ text: window.localStorage.getItem(KEY), error: false });
+  } catch (error) {
+    // Gesperrter oder voller Speicher
+    answer({ text: null, error: true });
+  }
+});
+send("streamlit:componentReady", { apiVersion: 1 });
+send("streamlit:setFrameHeight", { height: 0 });
+</script>
+</body>
+</html>

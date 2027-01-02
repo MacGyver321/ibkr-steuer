@@ -274,11 +274,14 @@ def default_toggles():
     return {t['key']: t['default'] for t in TOGGLE_INVENTORY}
 
 
-# Eigene Voreinstellungen des Nutzers, nicht im Repository; Vorlage ist
-# einstellungen.beispiel.ini.
+# Hier liegt die Datei des Nutzers üblicherweise (Vorlage:
+# einstellungen.beispiel.ini). Gelesen wird sie nur, wenn sie beim Start
+# genannt ist; sonst weist die App auf sie hin.
 SETTINGS_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'einstellungen.ini')
-SETTINGS_SECTION = 'Schalter'
+SETTINGS_SECTION = 'Einstellungen'
+# So hieß der Abschnitt früher; alte Dateien gelten weiter.
+FORMER_SETTINGS_SECTION = 'Schalter'
 PRODUCTS_SECTION = 'Wertpapiere'
 # Name in der Datei: (Eingabe der App, Teilfreistellungssatz)
 PRODUCT_KINDS = {
@@ -297,20 +300,46 @@ class SettingsError(Exception):
     """einstellungen.ini ist fehlerhaft; die Meldung nennt die Stelle."""
 
 
-def _read_settings(path, section):
-    """Paare (Name, Wert) aus ``section``, ohne Datei oder Abschnitt leer."""
+def default_settings():
+    return {'toggles': default_toggles(), 'products': {}}
+
+
+def decode_settings(data):
+    try:
+        # utf-8-sig: Der Windows-Editor stellt teils eine BOM voran.
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise SettingsError(
+            'Die Datei kann nicht gelesen werden. Sie muss in UTF-8 '
+            'gespeichert sein.') from exc
+
+
+def load_settings(path):
+    """Einstellungen aus einer Datei, siehe ``parse_settings``."""
+    try:
+        with open(path, 'rb') as handle:
+            data = handle.read()
+    except FileNotFoundError as exc:
+        raise SettingsError(
+            f'Die Datei „{path}“ gibt es nicht. Namen und Ordner prüfen.') from exc
+    except OSError as exc:
+        raise SettingsError(
+            f'Die Datei „{path}“ kann nicht gelesen werden. Leserechte '
+            'prüfen.') from exc
+    return parse_settings(decode_settings(data))
+
+
+def parse_settings(text):
+    """{'toggles': {key: bool}, 'products': {ISIN: Name aus PRODUCT_KINDS}}.
+
+    Nicht genannte Einstellungen stehen auf Standard. Unbekannte Namen und
+    Werte brechen ab: Ein Tippfehler darf nicht unbemerkt mit dem Standard
+    weiterrechnen.
+    """
     # default_section: [DEFAULT] soll wie jeder falsche Abschnitt auffallen.
     parser = configparser.ConfigParser(interpolation=None, default_section='')
     try:
-        # utf-8-sig: Der Windows-Editor stellt teils eine BOM voran.
-        with open(path, encoding='utf-8-sig') as handle:
-            parser.read_file(handle)
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeDecodeError) as exc:
-        raise SettingsError(
-            'Die Datei kann nicht gelesen werden. Leserechte und die '
-            'Kodierung UTF-8 prüfen.') from exc
+        parser.read_string(text)
     except (configparser.DuplicateOptionError,
             configparser.DuplicateSectionError) as exc:
         raise SettingsError(
@@ -321,26 +350,31 @@ def _read_settings(path, section):
             f'Die erste Angabe muss [{SETTINGS_SECTION}] oder '
             f'[{PRODUCTS_SECTION}] sein, darunter je Zeile ein Eintrag in '
             'der Form „name = wert“.') from exc
+    known = (SETTINGS_SECTION, FORMER_SETTINGS_SECTION, PRODUCTS_SECTION)
     for name in parser.sections():
-        if name not in (SETTINGS_SECTION, PRODUCTS_SECTION):
+        if name not in known:
             raise SettingsError(
                 f'Unbekannter Abschnitt [{name}], erlaubt sind '
                 f'[{SETTINGS_SECTION}] und [{PRODUCTS_SECTION}].')
-    return parser.items(section) if parser.has_section(section) else []
+    sections = {name: parser.items(name) for name in parser.sections()}
+    if SETTINGS_SECTION in sections and FORMER_SETTINGS_SECTION in sections:
+        raise SettingsError(
+            f'[{FORMER_SETTINGS_SECTION}] ist der frühere Name von '
+            f'[{SETTINGS_SECTION}]. Nur einen der beiden Abschnitte verwenden.')
+    toggles = sections.get(SETTINGS_SECTION) or sections.get(
+        FORMER_SETTINGS_SECTION) or []
+    return {
+        'toggles': {**default_toggles(), **_parse_toggles(toggles)},
+        'products': _parse_products(sections.get(PRODUCTS_SECTION) or [])}
 
 
-def load_toggle_settings(path):
-    """Schalterstellungen aus ``path``, ohne Datei ein leeres dict.
-
-    Unbekannte Namen und Werte brechen ab: Ein Tippfehler darf nicht
-    unbemerkt mit dem Standard weiterrechnen.
-    """
+def _parse_toggles(items):
     keys = {t['setting']: t['key'] for t in TOGGLE_INVENTORY}
     settings = {}
-    for name, value in _read_settings(path, SETTINGS_SECTION):
+    for name, value in items:
         if name not in keys:
             raise SettingsError(
-                f'Unbekannter Schalter „{name}“. Erlaubt: '
+                f'Unbekannte Einstellung „{name}“. Erlaubt: '
                 f'{", ".join(keys)}.')
         if value.lower() not in _SETTING_VALUES:
             raise SettingsError(
@@ -359,11 +393,10 @@ def _is_isin(text):
     return sum(value // 10 + value % 10 for value in doubled) % 10 == 0
 
 
-def load_product_settings(path):
-    """{ISIN: Name aus PRODUCT_KINDS} aus ``path``."""
+def _parse_products(items):
     names = {name.lower(): name for name in PRODUCT_KINDS}
     products = {}
-    for isin, value in _read_settings(path, PRODUCTS_SECTION):
+    for isin, value in items:
         isin = isin.upper()
         if not _is_isin(isin):
             raise SettingsError(
@@ -401,16 +434,63 @@ def product_overrides(products, report):
     return applied
 
 
-def product_setting_lines(domain):
-    """Zeilen für [Wertpapiere], je ISIN nur die wirksame Zuordnung."""
+def domain_products(domain):
+    """{ISIN: Name aus PRODUCT_KINDS}, je ISIN nur die wirksame Zuordnung.
+
+    Ohne ungültige ISINs: ``parse_settings`` würde daran die ganze Datei
+    ablehnen.
+    """
     names = {}
     # Rangfolge der Engine: Der spätere Eintrag gewinnt.
     for wanted in ('etf_overrides', 'no_invstg_overrides', 'anlage_so_overrides'):
         for name, (target, rate) in PRODUCT_KINDS.items():
             if target == wanted:
                 names.update({isin: name for isin in domain[target]
-                              if rate is None or domain[target][isin] == rate})
-    return [f'{isin} = {name}' for isin, name in sorted(names.items())]
+                              if (rate is None or domain[target][isin] == rate)
+                              and _is_isin(isin)})
+    return names
+
+
+def unsavable_products(domain):
+    """Zugeordnete Wertpapiere ohne gültige ISIN."""
+    return sorted({isin for target in (
+        'etf_overrides', 'no_invstg_overrides', 'anlage_so_overrides')
+        for isin in domain[target] if not _is_isin(isin)})
+
+
+def product_setting_lines(products):
+    """Zeilen für [Wertpapiere]."""
+    return [f'{isin} = {name}' for isin, name in sorted(products.items())]
+
+
+def toggle_setting_lines(toggles):
+    """{key: Zeile} für [Einstellungen]."""
+    return {t['key']: f"{t['setting']} = {'ja' if toggles[t['key']] else 'nein'}"
+            for t in TOGGLE_INVENTORY}
+
+
+def settings_text(settings):
+    """Inhalt einer einstellungen.ini, lesbar für ``parse_settings``."""
+    lines = ['# Einstellungen für den IBKR-Steuerbericht, Werte: ja oder nein.',
+             '# Erklärungen stehen in einstellungen.beispiel.ini.', '',
+             f'[{SETTINGS_SECTION}]',
+             *toggle_setting_lines(settings['toggles']).values()]
+    if settings['products']:
+        lines += ['', f'[{PRODUCTS_SECTION}]',
+                  *product_setting_lines(settings['products'])]
+    return '\n'.join(lines) + '\n'
+
+
+def settings_differences(settings):
+    """Was vom Standard abweicht, als kurze Texte für die Anzeige."""
+    parts = [f"{t['label']}: {'an' if settings['toggles'][t['key']] else 'aus'}"
+             for t in TOGGLE_INVENTORY
+             if settings['toggles'][t['key']] != t['default']]
+    count = len(settings['products'])
+    if count:
+        parts.append('1 Wertpapier zugeordnet' if count == 1
+                     else f'{count} Wertpapiere zugeordnet')
+    return parts
 
 
 def build_view_key(input_key, toggles, etf_overrides, confirmed_isins):

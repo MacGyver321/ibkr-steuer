@@ -59,7 +59,7 @@ Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache
 
 ## Datenschutz
 
-Die Berechnung läuft **vollständig im Browser** via WebAssembly (stlite/Pyodide). Es gibt keinen Anwendungsserver und keine Datenbank: Die hochgeladenen IBKR-Dateien werden weder übertragen noch gespeichert und verlassen den Rechner nicht.
+Die Berechnung läuft **vollständig im Browser** via WebAssembly (stlite/Pyodide). Es gibt keinen Anwendungsserver und keine Datenbank: Die hochgeladenen IBKR-Dateien werden weder übertragen noch gespeichert und verlassen den Rechner nicht. Nur wer „In diesem Browser merken“ einschaltet, speichert die Einstellungen zur Berechnung und die ISINs selbst zugeordneter Wertpapiere im eigenen Browser, keine Konten und keine Beträge.
 
 Beim Laden der Seite holt der Browser allerdings die Seite selbst von GitHub Pages, die Laufzeitumgebung (stlite/Pyodide) von jsDelivr und einige Python-Pakete, darunter openpyxl für den Excel-Export, von PyPI (pypi.org und files.pythonhosted.org). Diese Dienste sehen dabei die IP-Adresse, bekommen aber keine Kontodaten zu sehen. Wer auch das vermeiden möchte, klont das Repository und startet die App lokal (siehe unten).
 
@@ -94,9 +94,14 @@ Falls PowerShell die Aktivierung blockiert, kann die App auch ohne Aktivierung g
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-### Eigene Voreinstellungen
+### Eigene Einstellungen
 
-Die Schalter der Seitenleiste lassen sich für die lokale App dauerhaft voreinstellen: `einstellungen.beispiel.ini` nach `einstellungen.ini` kopieren und anpassen. Ohne diese Datei gelten die Standardwerte. Die Datei wird beim Hochladen gelesen; nach einer Änderung die Seite neu laden. Unter Windows darauf achten, dass sie nicht `einstellungen.ini.txt` heißt. In der Seitenleiste bleibt jeder Schalter änderbar. Im Abschnitt `[Wertpapiere]` lassen sich Produkte zuordnen, die nicht im Katalog stehen, etwa `ISIN = Aktienfonds`. Die passenden Zeilen zeigt die App nach einer Zuordnung unter Prüffälle und Anlage KAP-INV zum Kopieren. Belegte Katalogzuordnungen gehen vor.
+Die Einstellungen zur Berechnung und die Zuordnung von Wertpapieren gelten zunächst nur, bis die Seite geschlossen wird. Es gibt zwei Wege, sie zu behalten; es gilt immer nur einer davon, und die Seitenleiste nennt ihn:
+
+- **Im Browser:** In der Seitenleiste unter Einstellungen „In diesem Browser merken“ einschalten. Das geht auch online. Der Browser unterscheidet nach Adresse: `localhost:8501` und `localhost:8502` haben getrennte Speicher. Ist der Bericht in zwei Fenstern zugleich offen, gilt das zuletzt Geänderte. Mit „einstellungen.ini herunterladen“ und „einstellungen.ini laden“ ziehen die Einstellungen auf einen anderen Rechner oder Browser um.
+- **In einer Datei (lokale App):** `streamlit run app.py einstellungen.ini`. Dann gilt nur diese Datei, der Browserspeicher bleibt unberührt. Änderungen in der App schreibt sie nicht zurück, sondern zeigt die abweichenden Zeilen zum Kopieren; sie ersetzen die vorhandenen. Vorlage ist `einstellungen.beispiel.ini`; eine Datei, die nur im Ordner liegt, wird nicht gelesen. Nach einer Änderung die Seite neu laden. Unter Windows darauf achten, dass die Datei nicht `einstellungen.ini.txt` heißt.
+
+Im Abschnitt `[Wertpapiere]` lassen sich Produkte zuordnen, die nicht im Katalog stehen, etwa `ISIN = Aktienfonds`. Die passenden Zeilen zeigt die App nach einer Zuordnung unter Prüffälle und Anlage KAP-INV zum Kopieren. Belegte Katalogzuordnungen gehen vor.
 
 ### Tests
 
